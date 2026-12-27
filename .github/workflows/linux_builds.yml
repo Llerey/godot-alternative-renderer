@@ -6,6 +6,9 @@ on:
         description: A list of changed files, pre-filtered for parsing by clangd-tidy.
         required: true
         type: string
+    secrets:
+      SUBMODULE_READ_TOKEN:
+        required: true
   workflow_dispatch:
 
 # Global Settings
@@ -123,6 +126,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          token: ${{ secrets.SUBMODULE_READ_TOKEN }}
 
       - name: Setup dependencies
         run: |
