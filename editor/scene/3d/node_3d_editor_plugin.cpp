@@ -3107,19 +3107,31 @@ void Node3DEditor::_preview_settings_changed() {
 	}
 
 	{ //preview env
+		const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
 		sky_material->set_energy_multiplier(environ_energy->get_value());
-		Color hz_color = environ_sky_color->get_pick_color().lerp(environ_ground_color->get_pick_color(), 0.5);
+		Color ground = environ_ground_color->get_pick_color();
+		Color hz_color = environ_sky_color->get_pick_color().lerp(ground, 0.5);
 		float hz_lum = hz_color.get_luminance() * 3.333;
 		hz_color = hz_color.lerp(Color(hz_lum, hz_lum, hz_lum), 0.5);
+		if (phasor) {
+			// Match the broad horizon of Phasor daylight in the editor preview.
+			sky_material->set_sky_curve(0.33f);
+			sky_material->set_ground_curve(0.33f);
+			const Color sky = environ_sky_color->get_pick_color();
+			hz_color = sky.lerp(Color(1, 1, 1), 0.64f);
+		}
 		sky_material->set_sky_top_color(environ_sky_color->get_pick_color());
 		sky_material->set_sky_horizon_color(hz_color);
-		sky_material->set_ground_bottom_color(environ_ground_color->get_pick_color());
+		sky_material->set_ground_bottom_color(ground);
 		sky_material->set_ground_horizon_color(hz_color);
 
-		environment->set_ssao_enabled(environ_ao_button->is_pressed());
+		if (!phasor) {
+			environment->set_ssao_enabled(environ_ao_button->is_pressed());
+			environment->set_sdfgi_enabled(environ_gi_button->is_pressed());
+		}
 		environment->set_glow_enabled(environ_glow_button->is_pressed());
-		environment->set_sdfgi_enabled(environ_gi_button->is_pressed());
-		environment->set_tonemapper(environ_tonemap_button->is_pressed() ? Environment::TONE_MAPPER_FILMIC : Environment::TONE_MAPPER_LINEAR);
+		const Environment::ToneMapper preview_mapper = phasor ? Environment::TONE_MAPPER_ACES : Environment::TONE_MAPPER_FILMIC;
+		environment->set_tonemapper(environ_tonemap_button->is_pressed() ? preview_mapper : Environment::TONE_MAPPER_LINEAR);
 	}
 }
 
@@ -3137,13 +3149,14 @@ void Node3DEditor::_load_default_preview_settings() {
 	sun_angle_altitude->set_value_no_signal(-Math::rad_to_deg(sun_rotation.x));
 	sun_angle_azimuth->set_value_no_signal(180.0 - Math::rad_to_deg(sun_rotation.y));
 	sun_direction->queue_redraw();
-	environ_sky_color->set_pick_color(Color(0.385, 0.454, 0.55));
-	environ_ground_color->set_pick_color(Color(0.2, 0.169, 0.133));
+	const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
+	environ_sky_color->set_pick_color(phasor ? Color(0.36, 0.56, 0.88) : Color(0.385, 0.454, 0.55));
+	environ_ground_color->set_pick_color(phasor ? Color(0.24, 0.27, 0.32) : Color(0.2, 0.169, 0.133));
 	environ_energy->set_value_no_signal(1.0);
 	if (OS::get_singleton()->get_current_rendering_method() != "gl_compatibility" && OS::get_singleton()->get_current_rendering_method() != "dummy") {
 		environ_glow_button->set_pressed_no_signal(true);
 	}
-	environ_tonemap_button->set_pressed_no_signal(false);
+	environ_tonemap_button->set_pressed_no_signal(phasor);
 	environ_ao_button->set_pressed_no_signal(false);
 	environ_gi_button->set_pressed_no_signal(false);
 	sun_shadow_max_distance->set_value_no_signal(100);
@@ -4114,6 +4127,20 @@ void fragment() {
 		preview_sun->set_shadow_mode(DirectionalLight3D::SHADOW_PARALLEL_4_SPLITS);
 		preview_environment = memnew(WorldEnvironment);
 		environment.instantiate();
+		if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+			environ_ao_button->hide();
+			environ_gi_button->hide();
+			// Keep preview bloom at quarter resolution.
+			environment->set_glow_level(2, 0.0f);
+			environment->set_glow_level(3, 0.0f);
+			environment->set_glow_hdr_bleed_threshold(1.15f);
+			environment->set_glow_intensity(0.65f);
+			environment->set_adjustment_enabled(true);
+			environment->set_adjustment_contrast(1.05f);
+			environment->set_adjustment_saturation(1.22f);
+			environment->set_ambient_light_sky_contribution(0.35f);
+			environment->set_tonemap_exposure(0.68f);
+		}
 		preview_environment->set_environment(environment);
 		if (GLOBAL_GET("rendering/lights_and_shadows/use_physical_light_units")) {
 			camera_attributes.instantiate();

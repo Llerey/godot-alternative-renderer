@@ -30,6 +30,8 @@
 
 #include "renderer_scene_render_rd.h"
 
+#include "core/os/os.h"
+
 #include "core/config/project_settings.h"
 #include "core/io/image.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -599,18 +601,21 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		float luminance_multiplier = rb->get_luminance_multiplier();
 		if (can_use_storage) {
+			// For Phasor, filter directly at quarter resolution if the material
+			// does not consume the half-resolution band.
+			const int first_mip = max_glow_index >= 1 && glow_levels[0] == 0.0f && OS::get_singleton()->get_current_rendering_method() == "phasor" ? 1 : 0;
 			RD::get_singleton()->draw_command_begin_label("Gaussian Glow");
 			RID luminance_texture;
 			if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
 				luminance_texture = luminance->get_current_luminance_buffer(rb); // this will return and empty RID if we don't have an auto exposure buffer
 			}
 			for (uint32_t l = 0; l < rb->get_view_count(); l++) {
-				Size2i vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, 0);
+				Size2i vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, first_mip);
 				RID source = rb->get_internal_texture(l);
-				RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 0);
+				RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, first_mip);
 				copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), luminance_texture, auto_exposure_scale);
 
-				for (int i = 1; i < (max_glow_index + 1); i++) {
+				for (int i = first_mip + 1; i < (max_glow_index + 1); i++) {
 					source = dest;
 					vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, i);
 					dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, i);

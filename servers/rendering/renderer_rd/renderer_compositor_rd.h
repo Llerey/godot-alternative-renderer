@@ -118,6 +118,10 @@ protected:
 	float _compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale);
 
 public:
+	using SceneFactory = RendererSceneRenderRD *(*)();
+	static void register_scene_renderer(const String &p_method, SceneFactory p_factory);
+	static void unregister_scene_renderer(const String &p_method);
+
 	virtual RendererUtilities *get_utilities() override { return utilities; }
 	virtual RendererLightStorage *get_light_storage() override { return light_storage; }
 	virtual RendererMaterialStorage *get_material_storage() override { return material_storage; }

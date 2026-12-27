@@ -544,6 +544,12 @@ public:
 		return particles->use_local_coords;
 	}
 
+	_FORCE_INLINE_ RID particles_get_instance_buffer(RID p_particles) {
+		Particles *particles = particles_owner.get_or_null(p_particles);
+		ERR_FAIL_NULL_V(particles, RID());
+		return particles->particle_instance_buffer;
+	}
+
 	_FORCE_INLINE_ RID particles_get_instance_buffer_uniform_set(RID p_particles, RID p_shader, uint32_t p_set) {
 		Particles *particles = particles_owner.get_or_null(p_particles);
 		ERR_FAIL_NULL_V(particles, RID());

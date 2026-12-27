@@ -86,6 +86,9 @@ void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multi
 
 	int mode = 0;
 	VRSPushConstant push_constant = {};
+	const Size2 target_size = RD::get_singleton()->framebuffer_get_size(p_dest_framebuffer);
+	push_constant.target_size[0] = target_size.x;
+	push_constant.target_size[1] = target_size.y;
 	bool uses_rg_format = RD::get_singleton()->vrs_get_format() == RD::DATA_FORMAT_R8G8_UNORM;
 	if (uses_rg_format) {
 		mode = p_multiview ? VRS_RG_MULTIVIEW : VRS_RG;

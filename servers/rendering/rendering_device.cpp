@@ -1975,8 +1975,11 @@ RID RenderingDevice::texture_create_shared_from_slice(const TextureView &p_view,
 	ERR_FAIL_COND_V_MSG(p_slice_type == TEXTURE_SLICE_3D && src_texture->type != TEXTURE_TYPE_3D, RID(),
 			"Can only create a 3D slice from a 3D texture");
 
-	ERR_FAIL_COND_V_MSG(p_slice_type == TEXTURE_SLICE_2D_ARRAY && (src_texture->type != TEXTURE_TYPE_2D_ARRAY), RID(),
-			"Can only create an array slice from a 2D array mipmap");
+	// Cubemap faces are consecutive 2D layers. A multiview pass can bind
+	// a range of faces directly, without copying through an array texture.
+	ERR_FAIL_COND_V_MSG(p_slice_type == TEXTURE_SLICE_2D_ARRAY && src_texture->type != TEXTURE_TYPE_2D_ARRAY &&
+					src_texture->type != TEXTURE_TYPE_CUBE && src_texture->type != TEXTURE_TYPE_CUBE_ARRAY,
+			RID(), "A 2D array slice requires a 2D array, cubemap or cubemap array.");
 
 	// Create view.
 
@@ -1987,7 +1990,7 @@ RID RenderingDevice::texture_create_shared_from_slice(const TextureView &p_view,
 	int slice_layers = 1;
 	if (p_layers != 0) {
 		ERR_FAIL_COND_V_MSG(p_layers > 1 && p_slice_type != TEXTURE_SLICE_2D_ARRAY, RID(), "layer slicing only supported for 2D arrays");
-		ERR_FAIL_COND_V_MSG(p_layer + p_layers > src_texture->layers, RID(), "layer slice is out of bounds");
+		ERR_FAIL_COND_V_MSG(p_layers > src_texture->layers - p_layer, RID(), "layer slice is out of bounds");
 		slice_layers = p_layers;
 	} else if (p_slice_type == TEXTURE_SLICE_2D_ARRAY) {
 		ERR_FAIL_COND_V_MSG(p_layer != 0, RID(), "layer must be 0 when obtaining a 2D array mipmap slice");
@@ -2008,6 +2011,8 @@ RID RenderingDevice::texture_create_shared_from_slice(const TextureView &p_view,
 
 	if (p_slice_type == TEXTURE_SLICE_2D) {
 		texture.type = TEXTURE_TYPE_2D;
+	} else if (p_slice_type == TEXTURE_SLICE_2D_ARRAY) {
+		texture.type = TEXTURE_TYPE_2D_ARRAY;
 	} else if (p_slice_type == TEXTURE_SLICE_3D) {
 		texture.type = TEXTURE_TYPE_3D;
 	}
@@ -3367,7 +3372,6 @@ RDD::RenderPassID RenderingDevice::_render_pass_create(RenderingDeviceDriver *p_
 		}
 		for (int j = 0; j < pass->resolve_attachments.size(); j++) {
 			int32_t attachment = pass->resolve_attachments[j];
-			attachments[attachment].load_op = RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
 
 			RDD::AttachmentReference reference;
 			if (attachment == ATTACHMENT_UNUSED) {
@@ -3378,6 +3382,7 @@ RDD::RenderPassID RenderingDevice::_render_pass_create(RenderingDeviceDriver *p_
 				ERR_FAIL_COND_V_MSG(pass->color_attachments[j] == ATTACHMENT_UNUSED, RDD::RenderPassID(), "Invalid framebuffer format attachment(" + itos(attachment) + "), in pass (" + itos(i) + "), resolve attachment (" + itos(j) + "), the respective color attachment is marked as unused.");
 				ERR_FAIL_COND_V_MSG(!(p_attachments[attachment].usage_flags & TEXTURE_USAGE_COLOR_ATTACHMENT_BIT), RDD::RenderPassID(), "Invalid framebuffer format attachment(" + itos(attachment) + "), in pass (" + itos(i) + "), resolve attachment, it isn't marked as a color texture.");
 				ERR_FAIL_COND_V_MSG(attachment_last_pass[attachment] == i, RDD::RenderPassID(), "Invalid framebuffer format attachment(" + itos(attachment) + "), in pass (" + itos(i) + "), it already was used for something else before in this pass.");
+				attachments[attachment].load_op = RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
 				bool multisample = p_attachments[attachment].samples > TEXTURE_SAMPLES_1;
 				ERR_FAIL_COND_V_MSG(multisample, RDD::RenderPassID(), "Invalid framebuffer format attachment(" + itos(attachment) + "), in pass (" + itos(i) + "), resolve attachments can't be multisample.");
 				reference.attachment = attachment_remap[attachment];
@@ -4861,8 +4866,8 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 					ERR_FAIL_NULL_V_MSG(texture, RID(),
 							"InputAttachment (binding: " + itos(uniform.binding) + ", index " + itos(j) + ") is not a valid texture.");
 
-					ERR_FAIL_COND_V_MSG(!(texture->usage_flags & TEXTURE_USAGE_SAMPLING_BIT), RID(),
-							"InputAttachment (binding: " + itos(uniform.binding) + ", index " + itos(j) + ") needs the TEXTURE_USAGE_SAMPLING_BIT usage flag set in order to be used as uniform.");
+					ERR_FAIL_COND_V_MSG(!(texture->usage_flags & TEXTURE_USAGE_INPUT_ATTACHMENT_BIT), RID(),
+							"InputAttachment (binding: " + itos(uniform.binding) + ", index " + itos(j) + ") needs the TEXTURE_USAGE_INPUT_ATTACHMENT_BIT usage flag set in order to be used as uniform.");
 
 					DEV_ASSERT(!texture->owner.is_valid() || texture_owner.get_or_null(texture->owner));
 
@@ -8642,11 +8647,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 
 	if (is_main_instance) {
 		// Only the singleton instance with a display should print this information.
-		String rendering_method;
-		if (OS::get_singleton()->get_current_rendering_method() == "mobile") {
+		String rendering_method = OS::get_singleton()->get_current_rendering_method();
+		if (rendering_method == "mobile") {
 			rendering_method = "Forward Mobile";
-		} else {
+		} else if (rendering_method == "forward_plus") {
 			rendering_method = "Forward+";
+		} else {
+			rendering_method = rendering_method.capitalize();
 		}
 
 		// Output our device version.

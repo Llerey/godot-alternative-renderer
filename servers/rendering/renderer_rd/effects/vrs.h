@@ -48,8 +48,7 @@ private:
 	struct VRSPushConstant {
 		float max_texel_factor; // 4x8, 8x4 and 8x8 are only available on some GPUs.
 		float res1;
-		float res2;
-		float res3;
+		float target_size[2];
 	};
 
 	struct VRSShader {

@@ -30,6 +30,8 @@
 
 #include "environment_storage.h"
 
+#include "servers/rendering/rendering_server_default.h"
+
 #ifdef DEBUG_ENABLED
 #include "core/os/os.h"
 #endif
@@ -84,6 +86,19 @@ void RendererEnvironmentStorage::environment_set_sky_orientation(RID p_env, cons
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 	env->sky_orientation = p_orientation;
+}
+
+void RendererEnvironmentStorage::environment_set_phasor_sky(RID p_env, const PhasorSky &p_settings) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->phasor_sky = p_settings;
+	RenderingServerDefault::redraw_request();
+}
+
+RendererEnvironmentStorage::PhasorSky RendererEnvironmentStorage::environment_get_phasor_sky(RID p_env) const {
+	const Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, PhasorSky());
+	return env->phasor_sky;
 }
 
 void RendererEnvironmentStorage::environment_set_bg_color(RID p_env, const Color &p_color) {
@@ -454,8 +469,9 @@ void RendererEnvironmentStorage::environment_set_volumetric_fog(RID p_env, bool 
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("Volumetric fog is only available when using the Forward+ renderer.");
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	if (p_enable && method != "forward_plus" && method != "phasor") {
+		WARN_PRINT_ONCE_ED("Volumetric fog is unavailable with the current renderer.");
 	}
 #endif
 	env->volumetric_fog_enabled = p_enable;

@@ -220,7 +220,7 @@
 #include "editor/export/android_sdk_manager.h"
 #endif // ANDROID_ENABLED
 
-#include "modules/modules_enabled.gen.h" // For gdscript, mono.
+#include "modules/modules_enabled.gen.h" // For gdscript, mono, phasor.
 
 #include <cstdlib>
 
@@ -928,15 +928,25 @@ void EditorNode::_notification(int p_what) {
 			// The rendering method selector.
 			const String current_renderer_ps = String(GLOBAL_GET("rendering/renderer/rendering_method")).to_lower();
 			const String current_renderer_os = OS::get_singleton()->get_current_rendering_method().to_lower();
-			if (current_renderer_ps == current_renderer_os) {
-				for (int i = 0; i < renderer->get_item_count(); i++) {
-					renderer->set_item_text(i, _to_rendering_method_display_name(renderer->get_item_metadata(i)));
+			for (int i = 0; i < renderer->get_item_count(); i++) {
+				const String method = renderer->get_item_metadata(i);
+				String label = _to_rendering_method_display_name(method);
+				if (current_renderer_ps != current_renderer_os) {
+					// TRANSLATORS: The placeholder is the rendering method that has overridden the default one.
+					label = vformat(TTR("%s (Overridden)"), label);
 				}
-			} else {
-				// TRANSLATORS: The placeholder is the rendering method that has overridden the default one.
-				renderer->set_item_text(0, vformat(TTR("%s (Overridden)"), _to_rendering_method_display_name(current_renderer_os)));
+				renderer->set_item_text(i, label);
+#ifdef MODULE_PHASOR_ENABLED
+				if (method == "phasor") {
+					const String help = TTR("Phasor is an experimental hybrid renderer. It uses compute shaders to spread light through a 3D grid. Adjust the grid and shadows in Project Settings > Rendering > Phasor.");
+					renderer->set_item_tooltip(i, help);
+					if (method == current_renderer_os) {
+						renderer->set_tooltip_auto_translate_mode(AUTO_TRANSLATE_MODE_DISABLED);
+						renderer->set_tooltip_text(help);
+					}
+				}
+#endif
 			}
-
 			EditorHelpBit::clear_cache();
 		} break;
 
@@ -6273,6 +6283,8 @@ String EditorNode::_get_system_info() const {
 		rendering_method = "Mobile";
 	} else if (rendering_method == "gl_compatibility") {
 		rendering_method = "Compatibility";
+	} else if (rendering_method == "phasor") {
+		rendering_method = "Phasor";
 	}
 	if (driver_name == "vulkan") {
 		driver_name = "Vulkan";
@@ -7943,6 +7955,11 @@ Vector<Ref<EditorResourceConversionPlugin>> EditorNode::find_resource_conversion
 }
 
 void EditorNode::_update_renderer_color() {
+	for (int i = 0; i < renderer->get_item_count(); i++) {
+		const String method = renderer->get_item_metadata(i);
+		renderer->set_item_icon(i, theme->get_icon("Renderer" + method.to_pascal_case(), EditorStringName(EditorIcons)));
+	}
+
 	String rendering_method = renderer->get_selected_metadata();
 
 	const Color renderer_normal_color = theme->get_color(rendering_method + "_color", EditorStringName(Editor));
@@ -7984,12 +8001,20 @@ void EditorNode::_renderer_selected(int p_index) {
 	video_restart_dialog->set_text(
 			vformat(TTR("Changing the renderer requires restarting the editor.\n\nChoosing Save & Restart will change the renderer to:\n- Desktop platforms: %s\n- Mobile platforms: %s\n- Web platform: %s"),
 					_to_rendering_method_display_name(rendering_method), _to_rendering_method_display_name(mobile_rendering_method), _to_rendering_method_display_name(web_rendering_method)));
+	if (rendering_method == "phasor") {
+		video_restart_dialog->set_text(video_restart_dialog->get_text() + "\n\n" + TTR("Phasor is an experimental hybrid renderer. It uses compute shaders to spread light through a 3D grid. Adjust the grid and shadows in Project Settings > Rendering > Phasor."));
+	}
 	video_restart_dialog->popup_centered();
 
 	_update_renderer_color();
 }
 
 String EditorNode::_to_rendering_method_display_name(const String &p_rendering_method) const {
+#ifdef MODULE_PHASOR_ENABLED
+	if (p_rendering_method == "phasor") {
+		return "Phasor";
+	}
+#endif
 	if (p_rendering_method == "forward_plus") {
 		return TTR("Forward+");
 	}
@@ -8005,7 +8030,7 @@ String EditorNode::_to_rendering_method_display_name(const String &p_rendering_m
 void EditorNode::_set_renderer_name_save_and_restart(const String &p_rendering_method) {
 	ProjectSettings::get_singleton()->set("rendering/renderer/rendering_method", p_rendering_method);
 
-	if (p_rendering_method == "mobile" || p_rendering_method == "gl_compatibility") {
+	if (p_rendering_method == "mobile" || p_rendering_method == "gl_compatibility" || p_rendering_method == "phasor") {
 		// Also change the mobile override if changing to a compatible renderer.
 		// This prevents visual discrepancies between desktop and mobile platforms.
 		ProjectSettings::get_singleton()->set("rendering/renderer/rendering_method.mobile", p_rendering_method);

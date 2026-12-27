@@ -36,41 +36,55 @@
 
 using namespace RendererRD;
 
+void ToneMapper::enable_subpasses() {
+	if (tonemap_mobile.shader_version.is_valid()) {
+		return;
+	}
+	// Initialize tonemapper
+	Vector<String> tonemap_modes;
+	tonemap_modes.push_back("\n");
+	tonemap_modes.push_back("\n#define USE_1D_LUT\n");
+	tonemap_modes.push_back("\n#define SUBPASS\n");
+	tonemap_modes.push_back("\n#define SUBPASS\n#define USE_1D_LUT\n");
+
+	// multiview versions of our shaders
+	tonemap_modes.push_back("\n#define USE_MULTIVIEW\n");
+	tonemap_modes.push_back("\n#define USE_MULTIVIEW\n#define USE_1D_LUT\n");
+	tonemap_modes.push_back("\n#define USE_MULTIVIEW\n#define SUBPASS\n");
+	tonemap_modes.push_back("\n#define USE_MULTIVIEW\n#define SUBPASS\n#define USE_1D_LUT\n");
+
+	tonemap_mobile.shader.initialize(tonemap_modes);
+
+	// A storage-capable renderer only needs the input attachment variants.
+	if (!using_mobile_version) {
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_NORMAL, false);
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_1D_LUT, false);
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_NORMAL_MULTIVIEW, false);
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_1D_LUT_MULTIVIEW, false);
+	}
+
+	if (!RendererCompositorRD::get_singleton()->is_xr_enabled()) {
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_NORMAL_MULTIVIEW, false);
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_1D_LUT_MULTIVIEW, false);
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_SUBPASS_MULTIVIEW, false);
+		tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_SUBPASS_1D_LUT_MULTIVIEW, false);
+	}
+
+	tonemap_mobile.shader_version = tonemap_mobile.shader.version_create();
+
+	for (int i = 0; i < TONEMAP_MOBILE_MODE_MAX; i++) {
+		if (tonemap_mobile.shader.is_variant_enabled(i)) {
+			tonemap_mobile.pipelines[i].setup(tonemap_mobile.shader.version_get_shader(tonemap_mobile.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
+		} else {
+			tonemap_mobile.pipelines[i].clear();
+		}
+	}
+}
+
 ToneMapper::ToneMapper(bool p_use_mobile_version) {
 	using_mobile_version = p_use_mobile_version;
 	if (using_mobile_version) {
-		// Initialize tonemapper
-		Vector<String> tonemap_modes;
-		tonemap_modes.push_back("\n");
-		tonemap_modes.push_back("\n#define USE_1D_LUT\n");
-		tonemap_modes.push_back("\n#define SUBPASS\n");
-		tonemap_modes.push_back("\n#define SUBPASS\n#define USE_1D_LUT\n");
-
-		// multiview versions of our shaders
-		tonemap_modes.push_back("\n#define USE_MULTIVIEW\n");
-		tonemap_modes.push_back("\n#define USE_MULTIVIEW\n#define USE_1D_LUT\n");
-		tonemap_modes.push_back("\n#define USE_MULTIVIEW\n#define SUBPASS\n");
-		tonemap_modes.push_back("\n#define USE_MULTIVIEW\n#define SUBPASS\n#define USE_1D_LUT\n");
-
-		tonemap_mobile.shader.initialize(tonemap_modes);
-
-		if (!RendererCompositorRD::get_singleton()->is_xr_enabled()) {
-			tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_NORMAL_MULTIVIEW, false);
-			tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_1D_LUT_MULTIVIEW, false);
-			tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_SUBPASS_MULTIVIEW, false);
-			tonemap_mobile.shader.set_variant_enabled(TONEMAP_MOBILE_MODE_SUBPASS_1D_LUT_MULTIVIEW, false);
-		}
-
-		tonemap_mobile.shader_version = tonemap_mobile.shader.version_create();
-
-		for (int i = 0; i < TONEMAP_MODE_MAX; i++) {
-			if (tonemap_mobile.shader.is_variant_enabled(i)) {
-				tonemap_mobile.pipelines[i].setup(tonemap_mobile.shader.version_get_shader(tonemap_mobile.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
-			} else {
-				tonemap_mobile.pipelines[i].clear();
-			}
-		}
-
+		enable_subpasses();
 	} else {
 		// Initialize tonemapper
 		Vector<String> tonemap_modes;
@@ -107,9 +121,10 @@ ToneMapper::ToneMapper(bool p_use_mobile_version) {
 }
 
 ToneMapper::~ToneMapper() {
-	if (using_mobile_version) {
+	if (tonemap_mobile.shader_version.is_valid()) {
 		tonemap_mobile.shader.version_free(tonemap_mobile.shader_version);
-	} else {
+	}
+	if (!using_mobile_version) {
 		tonemap.shader.version_free(tonemap.shader_version);
 	}
 }

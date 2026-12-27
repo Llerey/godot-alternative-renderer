@@ -119,6 +119,7 @@ private:
 		String code;
 
 		bool uses_time = false;
+		bool uses_radiance = false;
 		bool uses_position = false;
 		bool uses_half_res = false;
 		bool uses_quarter_res = false;
@@ -221,7 +222,7 @@ public:
 		LocalVector<Layer> layers;
 
 		void clear_reflection_data();
-		void update_reflection_data(int p_size, int p_mipmaps, bool p_use_array, RID p_base_oct, int p_base_layer, bool p_low_quality, int p_roughness_layers, RD::DataFormat p_texture_format, float p_border_size);
+		void update_reflection_data(int p_size, int p_mipmaps, bool p_use_array, RID p_base_oct, int p_base_layer, bool p_low_quality, int p_roughness_layers, RD::DataFormat p_texture_format, float p_border_size, bool p_filter_scratch = true);
 		void create_reflection_fast_filter(bool p_use_arrays);
 		void create_reflection_importance_sample(bool p_use_arrays, int p_base_layer, uint32_t p_sky_ggx_samples_quality);
 		void update_reflection_mipmaps(int p_start, int p_end);
@@ -281,8 +282,10 @@ public:
 		ReflectionData reflection;
 		bool dirty = false;
 		int processing_layer = 0;
+		uint64_t radiance_version = 0;
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
+		float baked_brightness = 1.0;
 
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material_data = nullptr;
@@ -307,6 +310,14 @@ public:
 		bool set_material(RID p_material);
 		Ref<Image> bake_panorama(float p_energy, int p_roughness_layers, bool p_use_array, const Size2i &p_size);
 	};
+
+	// A renderer can supply its own convolution of the sky shader's octahedral pass.
+	struct RadianceFilter {
+		virtual int get_face_size(const Sky &p_sky) const = 0;
+		virtual void filter(const Sky &p_sky) = 0;
+		virtual ~RadianceFilter() = default;
+	};
+	RadianceFilter *radiance_filter = nullptr;
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;

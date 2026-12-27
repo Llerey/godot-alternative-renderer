@@ -70,6 +70,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	actions.entry_point_stages["sky"] = ShaderCompiler::STAGE_FRAGMENT;
 
 	uses_time = false;
+	uses_radiance = false;
 	uses_half_res = false;
 	uses_quarter_res = false;
 	uses_position = false;
@@ -79,6 +80,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["use_quarter_res_pass"] = &uses_quarter_res;
 
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["RADIANCE"] = &uses_radiance;
 	actions.usage_flag_pointers["POSITION"] = &uses_position;
 	actions.usage_flag_pointers["LIGHT0_ENABLED"] = &uses_light;
 	actions.usage_flag_pointers["LIGHT0_ENERGY"] = &uses_light;
@@ -278,7 +280,7 @@ void SkyRD::ReflectionData::clear_reflection_data() {
 	coefficient_buffer = RID();
 }
 
-void SkyRD::ReflectionData::update_reflection_data(int p_size, int p_mipmaps, bool p_use_array, RID p_base_cube, int p_base_layer, bool p_low_quality, int p_roughness_layers, RD::DataFormat p_texture_format, float p_border_size) {
+void SkyRD::ReflectionData::update_reflection_data(int p_size, int p_mipmaps, bool p_use_array, RID p_base_cube, int p_base_layer, bool p_low_quality, int p_roughness_layers, RD::DataFormat p_texture_format, float p_border_size, bool p_filter_scratch) {
 	//recreate radiance and all data
 
 	int mipmaps = p_mipmaps;
@@ -335,6 +337,10 @@ void SkyRD::ReflectionData::update_reflection_data(int p_size, int p_mipmaps, bo
 		layers.push_back(layer);
 	}
 
+	if (!p_filter_scratch) {
+		radiance_base_octmap = layers[0].mipmaps[0].view;
+		return;
+	}
 	radiance_base_octmap = RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), p_base_cube, p_base_layer, 0);
 	RD::get_singleton()->set_resource_name(radiance_base_octmap, "Radiance Base Octmap");
 
@@ -1010,7 +1016,7 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 
 		RSE::SkyMode sky_mode = sky->mode;
 
-		if (sky_mode == RSE::SKY_MODE_AUTOMATIC) {
+		if (!radiance_filter && sky_mode == RSE::SKY_MODE_AUTOMATIC) {
 			bool sun_scatter_enabled = RendererSceneRenderRD::get_singleton()->environment_get_fog_enabled(p_render_data->environment) && RendererSceneRenderRD::get_singleton()->environment_get_fog_sun_scatter(p_render_data->environment) > 0.001;
 
 			if ((shader_data->uses_time || shader_data->uses_position) && sky->radiance_size == Sky::REAL_TIME_SIZE) {
@@ -1290,8 +1296,11 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 	ERR_FAIL_NULL(shader_data);
 
 	Sky *sky = get_sky(RendererSceneRenderRD::get_singleton()->environment_get_sky(p_env));
+	if (radiance_filter && (sky->baked_exposure != p_luminance_multiplier || sky->baked_brightness != p_brightness_multiplier)) {
+		sky->reflection.dirty = true;
+	}
 	RSE::SkyMode sky_mode = sky->internal_mode;
-	bool update_single_frame = sky_mode == RSE::SKY_MODE_REALTIME || sky_mode == RSE::SKY_MODE_QUALITY;
+	bool update_single_frame = radiance_filter || sky_mode == RSE::SKY_MODE_REALTIME || sky_mode == RSE::SKY_MODE_QUALITY;
 
 	if (sky->processing_layer == 0 && sky_mode == RSE::SKY_MODE_INCREMENTAL) {
 		// On the first frame after creating sky, rebuild in single frame
@@ -1362,7 +1371,10 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 
 		RD::get_singleton()->draw_command_end_label();
 
-		if (sky_mode == RSE::SKY_MODE_REALTIME) {
+		if (radiance_filter) {
+			radiance_filter->filter(*sky);
+			sky->processing_layer = max_processing_layer;
+		} else if (sky_mode == RSE::SKY_MODE_REALTIME) {
 			sky->reflection.create_reflection_fast_filter(sky_use_octmap_array);
 			if (sky_use_octmap_array) {
 				sky->reflection.update_reflection_mipmaps(0, sky->reflection.layers.size());
@@ -1384,7 +1396,11 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			sky->processing_layer = 1;
 		}
 		sky->baked_exposure = p_luminance_multiplier;
+		sky->baked_brightness = p_brightness_multiplier;
 		sky->reflection.dirty = false;
+		if (update_single_frame) {
+			sky->radiance_version++;
+		}
 
 	} else {
 		if (sky_mode == RSE::SKY_MODE_INCREMENTAL && sky->processing_layer < max_processing_layer) {
@@ -1395,6 +1411,9 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			}
 
 			sky->processing_layer++;
+			if (sky->processing_layer == max_processing_layer) {
+				sky->radiance_version++;
+			}
 		}
 	}
 }
@@ -1524,11 +1543,16 @@ void SkyRD::update_dirty_skys() {
 		// As this is basically a duplicate of the logic in reflection probes we could move this logic
 		// into RenderSceneBuffersRD and use that from both places.
 		if (sky->radiance.is_null()) {
-			int mipmaps = Image::get_image_required_mipmaps(sky->radiance_size, sky->radiance_size, Image::FORMAT_RGBAH) + 1;
+			const int face_size = radiance_filter ? radiance_filter->get_face_size(*sky) : sky->radiance_size;
+			int mipmaps = Image::get_image_required_mipmaps(face_size, face_size, Image::FORMAT_RGBAH) + 1;
 
 			int layers = roughness_layers;
 			bool use_realtime = sky->mode == RSE::SKY_MODE_REALTIME || sky->internal_mode == RSE::SKY_MODE_REALTIME;
-			if (use_realtime) {
+			if (radiance_filter) {
+				// Leave eight interior texels across the diffuse lobe and one guard texel on each side.
+				layers = mipmaps - 2;
+				use_realtime = false;
+			} else if (use_realtime) {
 				layers = Sky::REAL_TIME_ROUGHNESS_LAYERS;
 			}
 
@@ -1536,7 +1560,7 @@ void SkyRD::update_dirty_skys() {
 				mipmaps -= 2; //  reduce the number of mipmaps to keep the border size reasonable.
 				// Double size to approximate texel density of cubemaps + add border for proper filtering/mipmapping.
 				uint32_t padding_pixels = (1 << (mipmaps - 1));
-				uint32_t w = sky->radiance_size * 2 + padding_pixels * 2;
+				uint32_t w = face_size * 2 + padding_pixels * 2;
 				uint32_t h = w;
 				sky->uv_border_size = float(padding_pixels) / float(w);
 
@@ -1562,7 +1586,7 @@ void SkyRD::update_dirty_skys() {
 			} else {
 				// Double size to approximate texel density of cubemaps + add border for proper filtering/mipmapping.
 				uint32_t padding_pixels = (1 << (MIN(mipmaps, layers) - 1));
-				uint32_t w = sky->radiance_size * 2 + padding_pixels * 2;
+				uint32_t w = face_size * 2 + padding_pixels * 2;
 				uint32_t h = w;
 				sky->uv_border_size = float(padding_pixels) / float(w);
 
@@ -1573,7 +1597,7 @@ void SkyRD::update_dirty_skys() {
 				tf.width = w;
 				tf.height = h;
 				tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
-				if (!use_raster_effect) {
+				if (radiance_filter || !use_raster_effect) {
 					tf.usage_bits |= RD::TEXTURE_USAGE_STORAGE_BIT;
 				}
 
@@ -1581,7 +1605,7 @@ void SkyRD::update_dirty_skys() {
 
 				DEV_ASSERT(sky->radiance_first_layer_slice.is_null());
 
-				sky->reflection.update_reflection_data(w, MIN(mipmaps, layers), false, sky->radiance, 0, use_realtime, roughness_layers, texture_format, sky->uv_border_size);
+				sky->reflection.update_reflection_data(w, MIN(mipmaps, layers), false, sky->radiance, 0, use_realtime, roughness_layers, texture_format, sky->uv_border_size, !radiance_filter);
 			}
 		}
 
@@ -1717,7 +1741,8 @@ Ref<Image> SkyRD::sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irrad
 
 	update_dirty_skys();
 
-	return sky->bake_panorama(p_energy, p_bake_irradiance ? roughness_layers : 0, sky_use_octmap_array, p_size);
+	const int levels = radiance_filter && !sky->reflection.layers.is_empty() ? sky->reflection.layers[0].mipmaps.size() : roughness_layers;
+	return sky->bake_panorama(p_energy, p_bake_irradiance ? levels : 0, sky_use_octmap_array, p_size);
 }
 
 RID SkyRD::sky_get_radiance_texture_rd(RID p_sky) const {
