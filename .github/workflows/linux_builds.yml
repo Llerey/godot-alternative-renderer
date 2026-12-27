@@ -6,6 +6,9 @@ on:
         description: A list of changed files, pre-filtered for parsing by clangd-tidy.
         required: true
         type: string
+    secrets:
+      SUBMODULE_READ_TOKEN:
+        required: true
   workflow_dispatch:
 
 # Global Settings

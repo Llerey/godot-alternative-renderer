@@ -4,6 +4,8 @@ on:
     secrets:
       SERVICE_ACCOUNT_KEY:
         required: true
+      SUBMODULE_READ_TOKEN:
+        required: true
 
   workflow_dispatch:
 

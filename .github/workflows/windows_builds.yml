@@ -1,6 +1,9 @@
 name: 🏁 Windows Builds
 on:
   workflow_call:
+    secrets:
+      SUBMODULE_READ_TOKEN:
+        required: true
   workflow_dispatch:
 
 # Global Settings
