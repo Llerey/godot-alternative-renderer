@@ -464,12 +464,44 @@ bool Fog::VolumetricFog::sync_gi_dependent_sets_validity(bool p_ensure_freed) {
 	return valid;
 }
 
-void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
+void Fog::VolumetricFog::init_volume_maps(const Vector3i &fog_size) {
 	width = fog_size.x;
 	height = fog_size.y;
 	depth = fog_size.z;
 	atomic_type = RD::get_singleton()->has_feature(RD::SUPPORTS_IMAGE_ATOMIC_32_BIT) ? RD::UNIFORM_TYPE_IMAGE : RD::UNIFORM_TYPE_STORAGE_BUFFER;
 
+	if (atomic_type == RD::UNIFORM_TYPE_STORAGE_BUFFER) {
+		Vector<uint8_t> dm;
+		dm.resize_initialized(fog_size.x * fog_size.y * fog_size.z * 4);
+
+		density_map = RD::get_singleton()->storage_buffer_create(dm.size(), dm);
+		RD::get_singleton()->set_resource_name(density_map, "Fog density map");
+		light_map = RD::get_singleton()->storage_buffer_create(dm.size(), dm);
+		RD::get_singleton()->set_resource_name(light_map, "Fog light map");
+		emissive_map = RD::get_singleton()->storage_buffer_create(dm.size(), dm);
+		RD::get_singleton()->set_resource_name(emissive_map, "Fog emissive map");
+	} else {
+		RD::TextureFormat tf;
+		tf.width = width;
+		tf.height = height;
+		tf.depth = depth;
+		tf.texture_type = RD::TEXTURE_TYPE_3D;
+		tf.format = RD::DATA_FORMAT_R32_UINT;
+		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_STORAGE_ATOMIC_BIT;
+		density_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(density_map, "Fog density map");
+		RD::get_singleton()->texture_clear(density_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
+		light_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(light_map, "Fog light map");
+		RD::get_singleton()->texture_clear(light_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
+		emissive_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(emissive_map, "Fog emissive map");
+		RD::get_singleton()->texture_clear(emissive_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
+	}
+}
+
+void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
+	init_volume_maps(fog_size);
 	RD::TextureFormat tf;
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	tf.width = fog_size.x;
@@ -489,30 +521,6 @@ void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
 	fog_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(fog_map, "Fog map");
 
-	if (atomic_type == RD::UNIFORM_TYPE_STORAGE_BUFFER) {
-		Vector<uint8_t> dm;
-		dm.resize_initialized(fog_size.x * fog_size.y * fog_size.z * 4);
-
-		density_map = RD::get_singleton()->storage_buffer_create(dm.size(), dm);
-		RD::get_singleton()->set_resource_name(density_map, "Fog density map");
-		light_map = RD::get_singleton()->storage_buffer_create(dm.size(), dm);
-		RD::get_singleton()->set_resource_name(light_map, "Fog light map");
-		emissive_map = RD::get_singleton()->storage_buffer_create(dm.size(), dm);
-		RD::get_singleton()->set_resource_name(emissive_map, "Fog emissive map");
-	} else {
-		tf.format = RD::DATA_FORMAT_R32_UINT;
-		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_STORAGE_ATOMIC_BIT;
-		density_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
-		RD::get_singleton()->set_resource_name(density_map, "Fog density map");
-		RD::get_singleton()->texture_clear(density_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
-		light_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
-		RD::get_singleton()->set_resource_name(light_map, "Fog light map");
-		RD::get_singleton()->texture_clear(light_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
-		emissive_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
-		RD::get_singleton()->set_resource_name(emissive_map, "Fog emissive map");
-		RD::get_singleton()->texture_clear(emissive_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
-	}
-
 	Vector<RD::Uniform> uniforms;
 	{
 		RD::Uniform u;
@@ -526,9 +534,14 @@ void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
 }
 
 Fog::VolumetricFog::~VolumetricFog() {
-	RD::get_singleton()->free_rid(light_density_maps[0]);
-	RD::get_singleton()->free_rid(light_density_maps[1]);
-	RD::get_singleton()->free_rid(fog_map);
+	for (RID map : light_density_maps) {
+		if (map.is_valid()) {
+			RD::get_singleton()->free_rid(map);
+		}
+	}
+	if (fog_map.is_valid()) {
+		RD::get_singleton()->free_rid(fog_map);
+	}
 	RD::get_singleton()->free_rid(density_map);
 	RD::get_singleton()->free_rid(light_map);
 	RD::get_singleton()->free_rid(emissive_map);
@@ -564,15 +577,11 @@ Vector3i Fog::_point_get_position_in_froxel_volume(const Vector3 &p_point, float
 	return Vector3i(fog_position);
 }
 
-void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, RID p_shadow_atlas, int p_directional_light_count, bool p_use_directional_shadows, int p_positional_light_count, int p_voxel_gi_count, const PagedArray<RID> &p_fog_volumes) {
-	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+Fog::VolumeRegion Fog::render_fog_volumes(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, const PagedArray<RID> &p_fog_volumes) {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-
-	RENDER_TIMESTAMP("> Volumetric Fog");
-	RD::get_singleton()->draw_command_begin_label("Volumetric Fog");
-
 	Ref<VolumetricFog> fog = p_settings.vfog;
-
+	const Vector3i size(fog->width, fog->height, fog->depth);
+	VolumeRegion region{ size, Vector3i() };
 	if (p_fog_volumes.size() > 0) {
 		RD::get_singleton()->draw_command_begin_label("Render Volumetric Fog Volumes");
 
@@ -664,7 +673,7 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 		for (int i = 0; i < (int)p_fog_volumes.size(); i++) {
 			FogVolumeInstance *fog_volume_instance = fog_volume_instance_owner.get_or_null(p_fog_volumes[i]);
-			ERR_FAIL_NULL(fog_volume_instance);
+			ERR_FAIL_NULL_V(fog_volume_instance, region);
 			RID fog_volume = fog_volume_instance->volume;
 
 			RID fog_material = RendererRD::Fog::get_singleton()->fog_volume_get_material(fog_volume);
@@ -683,11 +692,11 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 				material = static_cast<FogMaterialData *>(material_storage->material_get_data(fog_material, RendererRD::MaterialStorage::SHADER_TYPE_FOG));
 			}
 
-			ERR_FAIL_NULL(material);
+			ERR_FAIL_NULL_V(material, region);
 
 			FogShaderData *shader_data = material->shader_data;
 
-			ERR_FAIL_NULL(shader_data);
+			ERR_FAIL_NULL_V(shader_data, region);
 
 			any_uses_time |= shader_data->uses_time;
 
@@ -760,6 +769,10 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 				continue;
 			}
 
+			// The material dispatch rounds up to whole 4x4x4 groups.
+			region.begin = region.begin.min(froxel_min);
+			region.end = region.end.max((froxel_min + ((kernel_size + Vector3i(3, 3, 3)) / 4) * 4).min(size));
+
 			VolumetricFogShader::FogPushConstant push_constant;
 			push_constant.position[0] = fog_position.x;
 			push_constant.position[1] = fog_position.y;
@@ -793,6 +806,19 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 		RD::get_singleton()->compute_list_end();
 	}
+	return region;
+}
+
+void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, RID p_shadow_atlas, int p_directional_light_count, bool p_use_directional_shadows, int p_positional_light_count, int p_voxel_gi_count, const PagedArray<RID> &p_fog_volumes) {
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+
+	RENDER_TIMESTAMP("> Volumetric Fog");
+	RD::get_singleton()->draw_command_begin_label("Volumetric Fog");
+
+	Ref<VolumetricFog> fog = p_settings.vfog;
+
+	render_fog_volumes(p_settings, p_cam_projection, p_cam_transform, p_prev_cam_inv_transform, p_fog_volumes);
 
 	bool gi_dependent_sets_valid = fog->sync_gi_dependent_sets_validity();
 	if (!gi_dependent_sets_valid) {

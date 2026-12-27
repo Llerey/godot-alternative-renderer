@@ -1225,7 +1225,7 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	// No other options.
 	const String default_renderer = "gl_compatibility";
 #endif
-	EDITOR_SETTING_BASIC(Variant::STRING, PROPERTY_HINT_ENUM, "project_manager/default_renderer", default_renderer, "forward_plus,mobile,gl_compatibility")
+	EDITOR_SETTING_BASIC(Variant::STRING, PROPERTY_HINT_ENUM, "project_manager/default_renderer", default_renderer, ProjectSettings::get_singleton()->get_custom_property_info().get(StringName("rendering/renderer/rendering_method")).hint_string)
 
 #undef EDITOR_SETTING
 #undef EDITOR_SETTING_BASIC

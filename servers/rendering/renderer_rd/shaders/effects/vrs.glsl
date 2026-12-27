@@ -6,30 +6,11 @@
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
-#define ViewIndex gl_ViewIndex
-#endif //USE_MULTIVIEW
-
-#ifdef USE_MULTIVIEW
-layout(location = 0) out vec3 uv_interp;
-#else
-layout(location = 0) out vec2 uv_interp;
 #endif
-
-layout(push_constant, std430) uniform Params {
-	float max_texel_factor;
-	float res1;
-	float res2;
-	float res3;
-}
-params;
 
 void main() {
 	vec2 base_arr[3] = vec2[](vec2(-1.0, -1.0), vec2(-1.0, 3.0), vec2(3.0, -1.0));
 	gl_Position = vec4(base_arr[gl_VertexIndex], 0.0, 1.0);
-	uv_interp.xy = clamp(gl_Position.xy, vec2(0.0, 0.0), vec2(1.0, 1.0)) * 2.0; // saturate(x) * 2.0
-#ifdef USE_MULTIVIEW
-	uv_interp.z = ViewIndex;
-#endif
 }
 
 #[fragment]
@@ -39,10 +20,9 @@ void main() {
 #VERSION_DEFINES
 
 #ifdef USE_MULTIVIEW
-layout(location = 0) in vec3 uv_interp;
+#extension GL_EXT_multiview : enable
 layout(set = 0, binding = 0) uniform sampler2DArray source_color;
 #else /* USE_MULTIVIEW */
-layout(location = 0) in vec2 uv_interp;
 layout(set = 0, binding = 0) uniform sampler2D source_color;
 #endif /* USE_MULTIVIEW */
 
@@ -55,20 +35,20 @@ layout(location = 0) out uint frag_color;
 layout(push_constant, std430) uniform Params {
 	float max_texel_factor;
 	float res1;
-	float res2;
-	float res3;
+	vec2 target_size;
 }
 params;
 
 void main() {
+	// Address the center of each shading-rate tile explicitly. The source
+	// can have a different resolution from the device's rate attachment.
+	ivec2 size = textureSize(source_color, 0).xy;
+	ivec2 texel = min(ivec2(gl_FragCoord.xy * vec2(size) / params.target_size), size - 1);
 #ifdef USE_MULTIVIEW
-	vec3 uv = uv_interp;
+	vec4 color = texelFetch(source_color, ivec3(texel, int(gl_ViewIndex)), 0);
 #else
-	vec2 uv = uv_interp;
+	vec4 color = texelFetch(source_color, texel, 0);
 #endif
-
-	// Input is standardized. R for X, G for Y, 0.0 (0) = 1, 0.33 (85) = 2, 0.66 (170) = 3, 1.0 (255) = 8
-	vec4 color = textureLod(source_color, uv, 0.0);
 
 #ifdef SPLIT_RG
 	// Density map for VRS according to VK_EXT_fragment_density_map, we can use as is.

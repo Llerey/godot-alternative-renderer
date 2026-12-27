@@ -30,6 +30,7 @@
 
 #include "mesh_storage.h"
 
+#include "core/os/os.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -374,10 +375,11 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	s->format = new_surface.format;
 	s->primitive = new_surface.primitive;
 
+	const bool compute_geometry = OS::get_singleton()->get_current_rendering_method() == "phasor" && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES;
 	const bool use_as_storage = (new_surface.skin_data.size() || mesh->blend_shape_count > 0);
 	const bool requested_storage_buffer = (new_surface.format & RSE::ARRAY_FLAG_USE_STORAGE_BUFFER);
-	const BitField<RD::BufferCreationBits> as_storage_flag = (use_as_storage || requested_storage_buffer) ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
-	const BitField<RD::BufferCreationBits> requested_storage_flag = requested_storage_buffer ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
+	const BitField<RD::BufferCreationBits> as_storage_flag = (compute_geometry || use_as_storage || requested_storage_buffer) ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
+	const BitField<RD::BufferCreationBits> requested_storage_flag = (requested_storage_buffer || (compute_geometry && (new_surface.format & RSE::ARRAY_FORMAT_TEX_UV))) ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
 
 	if (new_surface.vertex_data.size()) {
 		// If we have an uncompressed surface that contains normals, but not tangents, we need to differentiate the array
@@ -417,8 +419,14 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	if (new_surface.index_count) {
 		bool is_index_16 = new_surface.vertex_count <= 65536 && new_surface.vertex_count > 0;
 
-		s->index_buffer = RD::get_singleton()->index_buffer_create(new_surface.index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, new_surface.index_data, false, requested_storage_flag);
 		s->index_buffer_size = new_surface.index_data.size();
+		// Compute reads two 16-bit indices per word. Keep the draw count and API byte count unchanged.
+		const bool pad_word = compute_geometry && is_index_16 && (new_surface.index_count & 1);
+		if (pad_word) {
+			new_surface.index_data.resize_initialized(s->index_buffer_size + 2);
+		}
+		const BitField<RD::BufferCreationBits> index_flags = (requested_storage_buffer || compute_geometry) ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
+		s->index_buffer = RD::get_singleton()->index_buffer_create(new_surface.index_count + int(pad_word), is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, new_surface.index_data, false, index_flags);
 		s->index_count = new_surface.index_count;
 		s->index_array = RD::get_singleton()->index_array_create(s->index_buffer, 0, s->index_count);
 		if (new_surface.lods.size()) {
@@ -695,7 +703,7 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	sd.primitive = s.primitive;
 
 	if (sd.index_count) {
-		sd.index_data = RD::get_singleton()->buffer_get_data(s.index_buffer);
+		sd.index_data = RD::get_singleton()->buffer_get_data(s.index_buffer, 0, s.index_buffer_size);
 	}
 	sd.aabb = s.aabb;
 	sd.uv_scale = s.uv_scale;

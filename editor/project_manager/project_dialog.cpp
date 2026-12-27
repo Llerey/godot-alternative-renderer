@@ -50,6 +50,8 @@
 #include "servers/display/display_server.h"
 #include "servers/rendering/rendering_server.h"
 
+#include "modules/modules_enabled.gen.h"
+
 void ProjectDialog::_set_message(const String &p_msg, MessageType p_type, InputType p_input_type) {
 	msg->set_text(p_msg);
 
@@ -365,6 +367,11 @@ void ProjectDialog::_renderer_selected() {
 				String::utf8("\n•  ") + TTR("Uses RenderingDevice backend.") +
 				String::utf8("\n•  ") + TTR("Fast rendering of simple scenes."));
 		rd_error = !rendering_device_supported;
+#ifdef MODULE_PHASOR_ENABLED
+	} else if (renderer_type == "phasor") {
+		renderer_info->set_text(TTR("Phasor is an experimental hybrid renderer. It uses compute shaders to spread light through a 3D grid. Adjust the grid and shadows in Project Settings > Rendering > Phasor."));
+		rd_error = !rendering_device_supported;
+#endif
 	} else if (renderer_type == "gl_compatibility") {
 		renderer_info->set_text(
 				String::utf8("•  ") + TTR("Supports desktop, mobile + web platforms.") +
@@ -666,6 +673,12 @@ void ProjectDialog::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_THEME_CHANGED: {
+			List<BaseButton *> buttons;
+			renderer_button_group->get_buttons(&buttons);
+			for (BaseButton *button : buttons) {
+				const String method = button->get_meta(SNAME("rendering_method"));
+				static_cast<CheckBox *>(button)->set_button_icon(get_editor_theme_icon("Renderer" + method.to_pascal_case()));
+			}
 			create_dir->set_button_icon(get_editor_theme_icon(SNAME("FolderCreate")));
 			origin_browse->set_button_icon(get_editor_theme_icon(SNAME("FolderBrowse")));
 			destination_browse->set_button_icon(get_editor_theme_icon(SNAME("FolderBrowse")));
@@ -874,6 +887,19 @@ ProjectDialog::ProjectDialog() {
 	rs_button->set_meta(SNAME("rendering_method"), "gl_compatibility");
 	rs_button->connect(SceneStringName(pressed), callable_mp(this, &ProjectDialog::_renderer_selected));
 	rvb->add_child(rs_button);
+#ifdef MODULE_PHASOR_ENABLED
+	CheckBox *phasor_button = memnew(CheckBox);
+	phasor_button->set_text("Phasor");
+	phasor_button->set_tooltip_text(TTRC("Phasor is an experimental hybrid renderer. It uses compute shaders to spread light through a 3D grid. Adjust the grid and shadows in Project Settings > Rendering > Phasor."));
+	phasor_button->set_accessibility_name(TTRC("Renderer:"));
+	phasor_button->set_button_group(renderer_button_group);
+	phasor_button->set_meta(SNAME("rendering_method"), "phasor");
+	phasor_button->connect(SceneStringName(pressed), callable_mp(this, &ProjectDialog::_renderer_selected));
+	rvb->add_child(phasor_button);
+	if (default_renderer_type == "phasor") {
+		phasor_button->set_pressed(true);
+	}
+#endif
 	LinkButton *ri_link = memnew(LinkButton);
 	ri_link->set_text(TTRC("More information"));
 	ri_link->set_uri(GODOT_VERSION_DOCS_URL "/tutorials/rendering/renderers.html");

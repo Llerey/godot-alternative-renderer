@@ -13190,3 +13190,30 @@ msgstr "Сила VRS"
 
 msgid "VRS Render Region"
 msgstr "Область применения VRS"
+
+msgid "Phasor Sky"
+msgstr "Небо Phasor"
+
+msgid "Diffuse Spread"
+msgstr "Рассеивание света"
+
+msgid "Reflection Blur"
+msgstr "Размытие отражений"
+
+msgid "Directional Size"
+msgstr "Размер карты направленных теней"
+
+msgid "Max Cell Size"
+msgstr "Максимальный размер ячейки"
+
+msgid "Default Daylight"
+msgstr "Дневной свет по умолчанию"
+
+msgid "Budget (ms)"
+msgstr "Бюджет времени (мс)"
+
+msgid "Log Timestamps"
+msgstr "Выводить метки времени"
+
+msgid "Max Viewport Dimension"
+msgstr "Предельный размер окна просмотра"

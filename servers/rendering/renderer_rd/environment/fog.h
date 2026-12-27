@@ -287,6 +287,12 @@ public:
 		return fvi->volume;
 	}
 
+	AABB fog_volume_instance_get_aabb(RID p_fog_volume_instance) const {
+		const FogVolumeInstance *fvi = fog_volume_instance_owner.get_or_null(p_fog_volume_instance);
+		ERR_FAIL_NULL_V(fvi, AABB());
+		return fvi->transform.xform(fog_volume_get_aabb(fvi->volume));
+	}
+
 	Vector3 fog_volume_instance_get_position(RID p_fog_volume_instance) const {
 		Fog::FogVolumeInstance *fvi = fog_volume_instance_owner.get_or_null(p_fog_volume_instance);
 		ERR_FAIL_NULL_V(fvi, Vector3());
@@ -340,6 +346,7 @@ public:
 
 		bool sync_gi_dependent_sets_validity(bool p_ensure_freed = false);
 
+		void init_volume_maps(const Vector3i &fog_size);
 		void init(const Vector3i &fog_size, RID p_sky_shader);
 		~VolumetricFog();
 	};
@@ -372,6 +379,10 @@ public:
 		RID env;
 		SkyRD *sky;
 	};
+	struct VolumeRegion {
+		Vector3i begin, end;
+	};
+	VolumeRegion render_fog_volumes(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, const PagedArray<RID> &p_fog_volumes);
 	void volumetric_fog_update(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, RID p_shadow_atlas, int p_directional_light_count, bool p_use_directional_shadows, int p_positional_light_count, int p_voxel_gi_count, const PagedArray<RID> &p_fog_volumes);
 };
 

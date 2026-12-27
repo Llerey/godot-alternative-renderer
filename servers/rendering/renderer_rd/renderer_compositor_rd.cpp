@@ -39,6 +39,18 @@
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/rendering_server_types.h"
 
+static HashMap<String, RendererCompositorRD::SceneFactory> scene_factories;
+
+void RendererCompositorRD::register_scene_renderer(const String &p_method, SceneFactory p_factory) {
+	ERR_FAIL_NULL(p_factory);
+	ERR_FAIL_COND(scene_factories.has(p_method));
+	scene_factories.insert(p_method, p_factory);
+}
+
+void RendererCompositorRD::unregister_scene_renderer(const String &p_method) {
+	scene_factories.erase(p_method);
+}
+
 void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount) {
 	Error err = RD::get_singleton()->screen_prepare_for_drawing(p_screen);
 	if (err != OK) {
@@ -374,7 +386,9 @@ RendererCompositorRD::RendererCompositorRD() {
 	String rendering_method = OS::get_singleton()->get_current_rendering_method();
 	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
 
-	if (rendering_method == "mobile" || textures_per_stage < 48) {
+	if (const SceneFactory *factory = scene_factories.getptr(rendering_method)) {
+		scene = (*factory)();
+	} else if (rendering_method == "mobile" || textures_per_stage < 48) {
 		if (rendering_method == "forward_plus") {
 			WARN_PRINT_ONCE("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Attempting to fallback to the Mobile renderer.");
 		}

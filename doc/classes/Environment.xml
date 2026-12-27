@@ -200,6 +200,12 @@
 			The strength that is used when blurring across the screen to generate the glow effect. This affects the distance and intensity of the blur. When using the Mobile rendering method, this should be increased to compensate for the lower dynamic range.
 			[b]Note:[/b] [member glow_strength] has no effect when using the Compatibility rendering method, due to this rendering method using a simpler glow implementation optimized for low-end devices.
 		</member>
+		<member name="phasor_sky_diffuse_spread" type="float" setter="set_phasor_sky_diffuse_spread" getter="get_phasor_sky_diffuse_spread" default="1.0">
+			Controls how much Phasor blurs the sky when sampling ambient light. At [code]0.0[/code], bright areas keep their direction. At [code]1.0[/code], the light spreads more evenly. The visible sky stays sharp.
+		</member>
+		<member name="phasor_sky_reflection_blur" type="float" setter="set_phasor_sky_reflection_blur" getter="get_phasor_sky_reflection_blur" default="0.0">
+			Minimum blur for sky reflections in Phasor. Raise it to soften bright sky details on smooth surfaces. Rougher materials can apply more blur. The visible sky is unchanged.
+		</member>
 		<member name="reflected_light_source" type="int" setter="set_reflection_source" getter="get_reflection_source" enum="Environment.ReflectionSource" default="0">
 			The reflected (specular) light source.
 		</member>

@@ -41,6 +41,8 @@
 #include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_icons.h"
 
+#include "modules/modules_enabled.gen.h" // For phasor.
+
 static bool is_zip_file(const Ref<DirAccess> &p_d, const String &p_path) {
 	return p_path.has_extension("zip") && p_d->file_exists(p_path);
 }
@@ -249,6 +251,11 @@ Error ProjectOperations::create_project(const String &p_path, const HashMap<Stri
 		project_features.push_back("Forward Plus");
 	} else if (renderer_type == "mobile") {
 		project_features.push_back("Mobile");
+#ifdef MODULE_PHASOR_ENABLED
+	} else if (renderer_type == "phasor") {
+		project_features.push_back("Phasor");
+		initial_settings["rendering/renderer/rendering_method.mobile"] = renderer_type;
+#endif
 	} else if (renderer_type == "gl_compatibility") {
 		project_features.push_back("GL Compatibility");
 		// Also change the default renderer for the mobile override.

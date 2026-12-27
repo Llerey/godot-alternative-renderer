@@ -38,6 +38,7 @@
 #include "scene/resources/gradient_texture.h"
 #include "scene/resources/sky.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/storage/environment_storage.h"
 
 RID Environment::get_rid() const {
 	return environment;
@@ -87,6 +88,35 @@ void Environment::set_sky_rotation(const Vector3 &p_rotation) {
 
 Vector3 Environment::get_sky_rotation() const {
 	return bg_sky_rotation;
+}
+
+static void _set_phasor_sky(RID p_environment, float p_spread, float p_blur) {
+	RendererEnvironmentStorage::get_singleton()->environment_set_phasor_sky(p_environment, { p_spread, p_blur });
+}
+
+void Environment::_update_phasor_sky() {
+	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		// Queue values with the RID so the render thread never reads a mutable Resource.
+		RS::get_singleton()->call_on_render_thread(callable_mp_static(&_set_phasor_sky).bind(environment, phasor_sky_diffuse_spread, phasor_sky_reflection_blur));
+	}
+}
+
+void Environment::set_phasor_sky_diffuse_spread(float p_spread) {
+	phasor_sky_diffuse_spread = CLAMP(p_spread, 0.0f, 1.0f);
+	_update_phasor_sky();
+}
+
+float Environment::get_phasor_sky_diffuse_spread() const {
+	return phasor_sky_diffuse_spread;
+}
+
+void Environment::set_phasor_sky_reflection_blur(float p_blur) {
+	phasor_sky_reflection_blur = CLAMP(p_blur, 0.0f, 1.0f);
+	_update_phasor_sky();
+}
+
+float Environment::get_phasor_sky_reflection_blur() const {
+	return phasor_sky_reflection_blur;
 }
 
 void Environment::set_bg_color(const Color &p_color) {
@@ -306,6 +336,9 @@ float Environment::get_ssr_depth_tolerance() const {
 }
 
 void Environment::_update_ssr() {
+	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		return;
+	}
 	RS::get_singleton()->environment_set_ssr(
 			environment,
 			ssr_enabled,
@@ -399,6 +432,9 @@ float Environment::get_ssao_ao_channel_affect() const {
 }
 
 void Environment::_update_ssao() {
+	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		return;
+	}
 	RS::get_singleton()->environment_set_ssao(
 			environment,
 			ssao_enabled,
@@ -460,6 +496,9 @@ float Environment::get_ssil_normal_rejection() const {
 }
 
 void Environment::_update_ssil() {
+	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		return;
+	}
 	RS::get_singleton()->environment_set_ssil(
 			environment,
 			ssil_enabled,
@@ -589,6 +628,9 @@ float Environment::get_sdfgi_probe_bias() const {
 }
 
 void Environment::_update_sdfgi() {
+	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		return;
+	}
 	RS::get_singleton()->environment_set_sdfgi(
 			environment,
 			sdfgi_enabled,
@@ -1109,6 +1151,25 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 		return;
 	}
 
+	const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
+	if (phasor && (p_property.name.begins_with("ssao_") || p_property.name.begins_with("ssil_") || p_property.name.begins_with("ssr_") || p_property.name.begins_with("sdfgi_"))) {
+		// Preserve the original storage flags, including editor-only derived distances.
+		p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+		return;
+	}
+	if (p_property.name == "phasor_sky_diffuse_spread") {
+		if (!phasor || !(ambient_source == AMBIENT_SOURCE_SKY || (ambient_source == AMBIENT_SOURCE_BG && bg_mode == BG_SKY))) {
+			p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+		}
+		return;
+	}
+	if (p_property.name == "phasor_sky_reflection_blur") {
+		if (!phasor || !(reflection_source == REFLECTION_SOURCE_SKY || (reflection_source == REFLECTION_SOURCE_BG && bg_mode == BG_SKY))) {
+			p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+		}
+		return;
+	}
+
 	if (p_property.name == "sky" || p_property.name == "sky_custom_fov" || p_property.name == "sky_rotation") {
 		if (bg_mode != BG_SKY && ambient_source != AMBIENT_SOURCE_SKY && reflection_source != REFLECTION_SOURCE_SKY) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
@@ -1277,6 +1338,15 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "sky", PROPERTY_HINT_RESOURCE_TYPE, Sky::get_class_static()), "set_sky", "get_sky");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_custom_fov", PROPERTY_HINT_RANGE, "0,180,0.1,degrees"), "set_sky_custom_fov", "get_sky_custom_fov");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "sky_rotation", PROPERTY_HINT_RANGE, "-360,360,0.1,or_less,or_greater,radians_as_degrees"), "set_sky_rotation", "get_sky_rotation");
+
+	ClassDB::bind_method(D_METHOD("set_phasor_sky_diffuse_spread", "spread"), &Environment::set_phasor_sky_diffuse_spread);
+	ClassDB::bind_method(D_METHOD("get_phasor_sky_diffuse_spread"), &Environment::get_phasor_sky_diffuse_spread);
+	ClassDB::bind_method(D_METHOD("set_phasor_sky_reflection_blur", "blur"), &Environment::set_phasor_sky_reflection_blur);
+	ClassDB::bind_method(D_METHOD("get_phasor_sky_reflection_blur"), &Environment::get_phasor_sky_reflection_blur);
+
+	ADD_GROUP("Phasor Sky", "phasor_sky_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "phasor_sky_diffuse_spread", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_phasor_sky_diffuse_spread", "get_phasor_sky_diffuse_spread");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "phasor_sky_reflection_blur", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_phasor_sky_reflection_blur", "get_phasor_sky_reflection_blur");
 
 	// Ambient light
 

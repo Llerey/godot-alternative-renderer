@@ -112,6 +112,9 @@ const PackedStringArray ProjectSettings::_get_supported_features() {
 #ifdef GLES3_ENABLED
 	features.append("GL Compatibility");
 #endif
+#ifdef MODULE_PHASOR_ENABLED
+	features.append("Phasor");
+#endif
 	return features;
 }
 
@@ -1238,11 +1241,12 @@ Error ProjectSettings::save_custom(const String &p_path, const CustomMap &p_cust
 	}
 	// Check the rendering API.
 	const String rendering_api = has_setting("rendering/renderer/rendering_method") ? (String)get_setting("rendering/renderer/rendering_method") : String();
-	if (!rendering_api.is_empty()) {
-		// Add the rendering API as a project feature if it doesn't already exist.
-		if (!project_features.has(rendering_api)) {
-			project_features.append(rendering_api);
-		}
+	if (rendering_api != "phasor") {
+		project_features.erase("Phasor");
+	}
+	const String renderer_feature = rendering_api == "phasor" ? String("Phasor") : rendering_api;
+	if (!renderer_feature.is_empty() && !project_features.has(renderer_feature)) {
+		project_features.append(renderer_feature);
 	}
 	// Check for the existence of a csproj file.
 	if (_csproj_exists(get_resource_path())) {

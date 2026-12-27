@@ -662,6 +662,15 @@ void BaseMaterial3D::_update_shader() {
 	}
 
 	MaterialKey mk = _compute_key();
+	// Group the two scalar surface maps to bound the number of Phasor shader variants.
+	// A missing map contributes its default constant without a sampler or a UV fetch.
+	const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
+	// Sprite3D and Label3D bind their atlas directly on the rendering server.
+	const bool plain_albedo = phasor && !flags[FLAG_ALBEDO_FROM_VERTEX_COLOR] && textures[TEXTURE_ALBEDO].is_null();
+	const bool plain_surface = phasor && !orm && textures[TEXTURE_METALLIC].is_null() && textures[TEXTURE_ROUGHNESS].is_null();
+	const bool plain_emission = phasor && features[FEATURE_EMISSION] && textures[TEXTURE_EMISSION].is_null();
+	static_assert(FEATURE_MAX + 3 <= 32);
+	mk.feature_mask |= (uint32_t(plain_albedo) | (uint32_t(plain_surface) << 1) | (uint32_t(plain_emission) << 2)) << FEATURE_MAX;
 	if (mk == current_key) {
 		return; //no update required in the end
 	}
@@ -943,11 +952,10 @@ void BaseMaterial3D::_update_shader() {
 	}
 
 	// Generate list of uniforms.
-	code += vformat(R"(
-uniform vec4 albedo : source_color;
-uniform sampler2D texture_albedo : source_color, %s;
-)",
-			texfilter_str);
+	code += "\nuniform vec4 albedo : source_color;\n";
+	if (!plain_albedo) {
+		code += vformat("uniform sampler2D texture_albedo : source_color, %s;\n", texfilter_str);
+	}
 
 	if (grow_enabled) {
 		code += "uniform float grow : hint_range(-16.0, 16.0, 0.001);\n";
@@ -997,7 +1005,13 @@ uniform float msdf_outline_size : hint_range(0.0, 250.0, 1.0);
 	code += "uniform ivec2 albedo_texture_size;\n";
 	code += "uniform float point_size : hint_range(0.1, 128.0, 0.1);\n";
 
-	if (!orm) {
+	if (plain_surface) {
+		code += R"(
+uniform float roughness : hint_range(0.0, 1.0);
+uniform float specular : hint_range(0.0, 1.0, 0.01);
+uniform float metallic : hint_range(0.0, 1.0, 0.01);
+)";
+	} else if (!orm) {
 		code += vformat(R"(
 uniform float roughness : hint_range(0.0, 1.0);
 uniform sampler2D texture_metallic : hint_default_white, %s;
@@ -1041,12 +1055,13 @@ uniform bool particles_anim_loop;
 	}
 
 	if (features[FEATURE_EMISSION]) {
-		code += vformat(R"(
-uniform sampler2D texture_emission : source_color, hint_default_black, %s;
+		if (!plain_emission) {
+			code += vformat("\nuniform sampler2D texture_emission : source_color, hint_default_black, %s;\n", texfilter_str);
+		}
+		code += R"(
 uniform vec4 emission : source_color;
 uniform float emission_energy : hint_range(0.0, 100.0, 0.01);
-)",
-				texfilter_str);
+)";
 	}
 
 	if (features[FEATURE_REFRACTION]) {
@@ -1598,7 +1613,9 @@ void fragment() {)";
 		code += "	}\n";
 	}
 
-	if (flags[FLAG_USE_POINT_SIZE]) {
+	if (plain_albedo) {
+		code += "	vec4 albedo_tex = vec4(1.0);\n";
+	} else if (flags[FLAG_USE_POINT_SIZE]) {
 		code += R"(
 	// Use Point Size: Enabled
 	vec4 albedo_tex = texture(texture_albedo, POINT_COORD);
@@ -1664,7 +1681,12 @@ void fragment() {)";
 	}
 	code += "	ALBEDO = albedo.rgb * albedo_tex.rgb;\n";
 
-	if (!orm) {
+	if (plain_surface) {
+		code += R"(	METALLIC = metallic;
+	SPECULAR = specular;
+	ROUGHNESS = roughness;
+)";
+	} else if (!orm) {
 		if (flags[FLAG_UV1_USE_TRIPLANAR]) {
 			code += R"(
 	float metallic_tex = dot(triplanar_texture(texture_metallic, uv1_power_normal, uv1_triplanar_pos), metallic_texture_channel);
@@ -1758,7 +1780,9 @@ void fragment() {)";
 		code += R"(
 	// Emission: Enabled
 )";
-		if (flags[FLAG_EMISSION_ON_UV2]) {
+		if (plain_emission) {
+			code += "	vec3 emission_tex = vec3(0.0);\n";
+		} else if (flags[FLAG_EMISSION_ON_UV2]) {
 			if (flags[FLAG_UV2_USE_TRIPLANAR]) {
 				code += "	vec3 emission_tex = triplanar_texture(texture_emission, uv2_power_normal, uv2_triplanar_pos).rgb;\n";
 			} else {

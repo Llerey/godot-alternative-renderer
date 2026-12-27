@@ -146,7 +146,7 @@
 #include "main/steam_tracker.h"
 #endif
 
-#include "modules/modules_enabled.gen.h" // For gdscript, mono.
+#include "modules/modules_enabled.gen.h" // For gdscript, mono, phasor.
 
 #if defined(MODULE_MONO_ENABLED) && defined(TOOLS_ENABLED)
 #include "modules/mono/editor/bindings_generator.h"
@@ -685,6 +685,29 @@ void Main::print_help(const char *p_binary) {
 	OS::get_singleton()->print("\n");
 }
 
+static String _register_rendering_method() {
+	PackedStringArray methods;
+#if defined(RD_ENABLED) && defined(FORWARD_RD_ENABLED)
+	methods.push_back("forward_plus");
+#endif
+#if defined(RD_ENABLED) && defined(MOBILE_RD_ENABLED)
+	methods.push_back("mobile");
+#endif
+#ifdef GLES3_ENABLED
+	methods.push_back("gl_compatibility");
+#endif
+#ifdef MODULE_PHASOR_ENABLED
+	methods.push_back("phasor");
+#endif
+	if (methods.is_empty()) {
+		methods.push_back("dummy");
+	}
+
+	const String hints = String(",").join(methods);
+	GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::STRING, "rendering/renderer/rendering_method", PROPERTY_HINT_ENUM, hints), methods[0]);
+	return hints;
+}
+
 #ifndef TESTS_ENABLED
 Error Main::test_setup() {
 	ERR_FAIL_V(ERR_UNAVAILABLE);
@@ -712,6 +735,7 @@ Error Main::test_setup() {
 	globals = memnew(ProjectSettings);
 
 	register_core_settings(); // Here globals are present.
+	(void)_register_rendering_method();
 
 	translation_server = memnew(TranslationServer);
 	tsman = memnew(TextServerManager);
@@ -735,17 +759,6 @@ Error Main::test_setup() {
 #ifndef NAVIGATION_3D_DISABLED
 	NavigationServer3DManager::initialize_server_manager();
 #endif // NAVIGATION_3D_DISABLED
-
-	bool tests_exist = DirAccess::dir_exists_absolute(OS::get_singleton()->get_cwd().path_join("tests").path_join("data"));
-	if (!tests_exist) {
-		if (OS::get_singleton()->get_cwd().ends_with("bin")) {
-			// Likely running from `bin`, try changing cwd:
-			OS::get_singleton()->set_cwd(OS::get_singleton()->get_cwd().get_base_dir());
-			tests_exist = DirAccess::dir_exists_absolute(OS::get_singleton()->get_cwd().path_join("tests").path_join("data"));
-		}
-		ERR_FAIL_COND_V_MSG(!tests_exist, FAILED, "Test data not found, tests should be run from the Godot source repository root.");
-		WARN_PRINT("Tests should be run from the Godot source repository root, working directory was changed to " + OS::get_singleton()->get_cwd());
-	}
 
 	// From `Main::setup2()`.
 	register_early_core_singletons();
@@ -931,6 +944,20 @@ void Main::test_cleanup() {
 
 	Thread::release_main_thread();
 }
+
+static bool _check_test_data() {
+	bool tests_exist = DirAccess::dir_exists_absolute(OS::get_singleton()->get_cwd().path_join("tests").path_join("data"));
+	if (!tests_exist) {
+		if (OS::get_singleton()->get_cwd().ends_with("bin")) {
+			// Likely running from `bin`, try changing cwd:
+			OS::get_singleton()->set_cwd(OS::get_singleton()->get_cwd().get_base_dir());
+			tests_exist = DirAccess::dir_exists_absolute(OS::get_singleton()->get_cwd().path_join("tests").path_join("data"));
+		}
+		ERR_FAIL_COND_V_MSG(!tests_exist, false, "Test data not found, tests should be run from the Godot source repository root.");
+		WARN_PRINT("Tests should be run from the Godot source repository root, working directory was changed to " + OS::get_singleton()->get_cwd());
+	}
+	return true;
+}
 #endif // TESTS_ENABLED
 
 int Main::test_entrypoint(int argc, char *argv[], bool &tests_need_run) {
@@ -945,8 +972,10 @@ int Main::test_entrypoint(int argc, char *argv[], bool &tests_need_run) {
 #ifdef TESTS_ENABLED
 			// TODO: need to come up with different test contexts.
 			// Not every test requires high-level functionality like `ClassDB`.
-			test_setup();
-			int status = test_main(argc, argv);
+			if (test_setup() != OK) {
+				return EXIT_FAILURE;
+			}
+			int status = _check_test_data() ? test_main(argc, argv) : EXIT_FAILURE;
 			test_cleanup();
 			return status;
 #else
@@ -1096,7 +1125,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	String rendering_method = "";
 	OS::RenderingSource rendering_driver_source = OS::RenderingSource::RENDERING_SOURCE_DEFAULT;
 	OS::RenderingSource rendering_method_source = OS::RenderingSource::RENDERING_SOURCE_DEFAULT;
-	String default_renderer = "";
 	String default_renderer_mobile = "";
 	String renderer_hints = "";
 
@@ -2490,30 +2518,13 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		GLOBAL_DEF_RST_NOVAL(PropertyInfo(Variant::ARRAY, "rendering/gl_compatibility/force_angle_on_devices", PROPERTY_HINT_ARRAY_TYPE, vformat("%s/%s:%s", Variant::DICTIONARY, PROPERTY_HINT_NONE, String())), force_angle_list);
 	}
 
-	// Start with RenderingDevice-based backends.
-#ifdef RD_ENABLED
-#ifdef FORWARD_RD_ENABLED
-	renderer_hints = "forward_plus";
-#endif // FORWARD_RD_ENABLED
-
-#ifdef MOBILE_RD_ENABLED
-	if (!renderer_hints.is_empty()) {
-		renderer_hints += ",";
-	}
-	renderer_hints += "mobile";
+	renderer_hints = _register_rendering_method();
+#if defined(RD_ENABLED) && defined(MOBILE_RD_ENABLED)
 	default_renderer_mobile = "mobile";
-#endif // MOBILE_RD_ENABLED
+#elif defined(GLES3_ENABLED)
+	default_renderer_mobile = "gl_compatibility";
 #endif
-
-	// And Compatibility next, or first if Vulkan is disabled.
 #ifdef GLES3_ENABLED
-	if (!renderer_hints.is_empty()) {
-		renderer_hints += ",";
-	}
-	renderer_hints += "gl_compatibility";
-	if (default_renderer_mobile.is_empty()) {
-		default_renderer_mobile = "gl_compatibility";
-	}
 	// Default to Compatibility when using the project manager.
 	if (rendering_driver.is_empty() && rendering_method.is_empty() && project_manager) {
 		rendering_driver = "opengl3";
@@ -2525,6 +2536,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	if (!rendering_method.is_empty()) {
 		if (rendering_method != "forward_plus" &&
 				rendering_method != "mobile" &&
+#ifdef MODULE_PHASOR_ENABLED
+				rendering_method != "phasor" &&
+#endif
 				rendering_method != "gl_compatibility" &&
 				rendering_method != "dummy") {
 			OS::get_singleton()->print("Unknown rendering method '%s', aborting.\nValid options are ",
@@ -2544,9 +2558,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			OS::get_singleton()->print(".\n");
 			goto error;
 		}
-	}
-	if (renderer_hints.is_empty()) {
-		renderer_hints = "dummy";
 	}
 
 	if (!rendering_driver.is_empty()) {
@@ -2611,7 +2622,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		bool valid_combination = false;
 		Vector<String> available_drivers;
 #ifdef RD_ENABLED
-		if (rendering_method == "forward_plus" || rendering_method == "mobile") {
+		if (rendering_method == "forward_plus" || rendering_method == "mobile" || rendering_method == "phasor") {
 #ifdef VULKAN_ENABLED
 			available_drivers.push_back("vulkan");
 #endif
@@ -2659,8 +2670,10 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		}
 	}
 
-	default_renderer = renderer_hints.get_slicec(',', 0);
-	GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::STRING, "rendering/renderer/rendering_method", PROPERTY_HINT_ENUM, renderer_hints), default_renderer);
+#ifndef XR_DISABLED
+	GLOBAL_DEF_RST_BASIC("xr/shaders/enabled", false);
+#endif // XR_DISABLED
+
 	GLOBAL_DEF_RST_BASIC("rendering/renderer/rendering_method.mobile", default_renderer_mobile);
 	GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::STRING, "rendering/renderer/rendering_method.web", PROPERTY_HINT_ENUM, "gl_compatibility"), "gl_compatibility"); // This is a bit of a hack until we have WebGPU support.
 
@@ -2669,6 +2682,13 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		rendering_method = GLOBAL_GET("rendering/renderer/rendering_method");
 		rendering_method_source = OS::RenderingSource::RENDERING_SOURCE_PROJECT_SETTING;
 	}
+
+#ifndef MODULE_PHASOR_ENABLED
+	if (rendering_method == "phasor") {
+		OS::get_singleton()->printerr("This build does not include the Phasor module.\n");
+		goto error;
+	}
+#endif
 
 	if (rendering_driver.is_empty()) {
 		if (rendering_method == "dummy") {

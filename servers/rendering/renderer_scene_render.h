@@ -67,6 +67,8 @@ public:
 
 	/* SDFGI UPDATE */
 
+	// A light field needs all contributors within its regions, independently of camera visibility.
+	virtual bool uses_light_field_culling() const { return false; }
 	virtual void sdfgi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Vector3 &p_world_position) = 0;
 	virtual int sdfgi_get_pending_region_count(const Ref<RenderSceneBuffers> &p_render_buffers) const = 0;
 	virtual AABB sdfgi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const = 0;

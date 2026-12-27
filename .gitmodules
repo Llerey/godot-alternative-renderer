@@ -1,0 +1,3 @@
+[submodule "modules/phasor"]
+	path = modules/phasor
+	url = https://github.com/Llerey/phasor.git
