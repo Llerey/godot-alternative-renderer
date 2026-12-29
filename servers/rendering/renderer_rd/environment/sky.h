@@ -120,6 +120,7 @@ private:
 
 		bool uses_time = false;
 		bool uses_radiance = false;
+		bool uses_camera_pass = false;
 		bool uses_position = false;
 		bool uses_half_res = false;
 		bool uses_quarter_res = false;

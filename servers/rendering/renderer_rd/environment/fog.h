@@ -293,6 +293,17 @@ public:
 		return fvi->transform.xform(fog_volume_get_aabb(fvi->volume));
 	}
 
+	Transform3D fog_volume_instance_get_transform(RID p_fog_volume_instance) const {
+		const FogVolumeInstance *fvi = fog_volume_instance_owner.get_or_null(p_fog_volume_instance);
+		ERR_FAIL_NULL_V(fvi, Transform3D());
+		return fvi->transform;
+	}
+
+	const FogShaderData *fog_material_get_shader(RID p_material) const {
+		auto *material = static_cast<FogMaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(p_material, RendererRD::MaterialStorage::SHADER_TYPE_FOG));
+		return material ? material->shader_data : nullptr;
+	}
+
 	Vector3 fog_volume_instance_get_position(RID p_fog_volume_instance) const {
 		Fog::FogVolumeInstance *fvi = fog_volume_instance_owner.get_or_null(p_fog_volume_instance);
 		ERR_FAIL_NULL_V(fvi, Vector3());

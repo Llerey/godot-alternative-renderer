@@ -5353,6 +5353,11 @@ void Main::cleanup(bool p_force) {
 
 	ResourceLoader::clear_translation_remaps();
 
+	// The last frame can still submit worker tasks (e.g. a pipeline cache save).
+	// Drain it while the pool is accepting work.
+	if (rendering_server) {
+		rendering_server->sync();
+	}
 	WorkerThreadPool::get_singleton()->exit_languages_threads();
 
 	ScriptServer::finish_languages();

@@ -614,16 +614,7 @@ void Node3DEditorViewport::cancel_transform() {
 void Node3DEditorViewport::_update_shrink() {
 	const float scaling_3d_scale = GLOBAL_GET("rendering/scaling_3d/scale");
 	const float shrink_factor = view_display_menu->get_popup()->is_item_checked(view_display_menu->get_popup()->get_item_index(VIEW_HALF_RESOLUTION)) ? 0.5 : 1.0;
-	float scale = scaling_3d_scale * shrink_factor;
-	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
-		const int limit = GLOBAL_GET("rendering/phasor/editor/max_viewport_dimension");
-		const Size2i size = viewport->get_size();
-		const int longest = MAX(size.x, size.y);
-		if (limit > 0 && longest > 0) {
-			scale = MIN(scale, float(limit) / longest);
-		}
-	}
-	viewport->set_scaling_3d_scale(MAX(0.25f, scale));
+	viewport->set_scaling_3d_scale(scaling_3d_scale * shrink_factor);
 }
 
 float Node3DEditorViewport::get_znear() const {
@@ -7031,9 +7022,6 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	add_child(c);
 	c->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 	viewport = memnew(SubViewport);
-	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
-		viewport->connect("size_changed", callable_mp(this, &Node3DEditorViewport::_update_shrink), CONNECT_DEFERRED);
-	}
 	viewport->set_disable_input(true);
 
 	c->add_child(viewport);

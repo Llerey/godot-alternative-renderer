@@ -3310,23 +3310,14 @@
 		<member name="rendering/phasor/cell_size" type="float" setter="" getter="" default="0.5">
 			Preferred edge length of one light cell in meters. With 128 cells at 0.5 m, the grid spans 64 m on that axis. Smaller cells capture finer lighting detail over a shorter distance. Phasor can increase the spacing up to [member rendering/phasor/gi/max_cell_size].
 		</member>
-		<member name="rendering/phasor/default_daylight" type="bool" setter="" getter="" default="true">
-			Adds daylight and a sky when the camera has no [Environment] and the viewport background is opaque. Assign an [Environment] to control the background and lighting yourself.
+		<member name="rendering/phasor/distance_detail/begin" type="float" setter="" getter="" default="12.0">
+			Distance from the camera in meters where Phasor starts reducing detail. If part of a surface is closer, Phasor preserves detail across the whole surface.
 		</member>
-		<member name="rendering/phasor/dof/enabled" type="bool" setter="" getter="" default="true">
-			Softens distant opaque surfaces by reducing texture and mesh detail in perspective views. This saves work on distant objects. Enabling depth of field on the camera disables this effect.
+		<member name="rendering/phasor/distance_detail/enabled" type="bool" setter="" getter="" default="true">
+			Reduces texture and mesh detail on distant opaque surfaces in perspective views. Enabling depth of field on the camera disables this optimization.
 		</member>
-		<member name="rendering/phasor/dof/far_distance" type="float" setter="" getter="" default="12.0">
-			Distance from the camera in meters where Phasor starts reducing detail. If part of a surface is closer, the whole surface stays sharp.
-		</member>
-		<member name="rendering/phasor/dof/far_transition" type="float" setter="" getter="" default="16.0">
-			Length in meters of the transition to minimum detail beyond [member rendering/phasor/dof/far_distance]. Increase it to make detail changes less noticeable as the camera moves.
-		</member>
-		<member name="rendering/phasor/editor/max_viewport_dimension" type="int" setter="" getter="" default="0">
-			Target limit in pixels for the longer side of the 3D editor preview. Set to [code]0[/code] to remove the limit. The scale stays at or above 25%. This setting does not affect the running game.
-		</member>
-		<member name="rendering/phasor/editor/max_viewport_dimension.mobile" type="int" setter="" getter="" default="1536">
-			Mobile editor override for [member rendering/phasor/editor/max_viewport_dimension]. Lower it to reduce GPU load in the 3D editor on high-resolution displays.
+		<member name="rendering/phasor/distance_detail/transition" type="float" setter="" getter="" default="16.0">
+			Length in meters of the transition to minimum detail beyond [member rendering/phasor/distance_detail/begin]. Increase it to make detail changes less noticeable as the camera moves.
 		</member>
 		<member name="rendering/phasor/gi/budget_ms" type="float" setter="" getter="" default="1.5">
 			Target GPU time in milliseconds for a lighting update. If the measured time exceeds the target, Phasor stops propagating weaker contributions sooner. An update can take longer than the target.
@@ -3337,8 +3328,8 @@
 		<member name="rendering/phasor/gi/max_cell_size" type="float" setter="" getter="" default="1.0">
 			Largest cell edge in meters when fitting the scene. If the scene still exceeds the grid, the grid follows the camera. Values below [member rendering/phasor/cell_size] have no effect.
 		</member>
-		<member name="rendering/phasor/grid_size" type="Vector3i" setter="" getter="" default="Vector3i(32, 24, 32)">
-			Maximum number of light cells along X, Y and Z (4 to 256 per axis). Multiply each count by [member rendering/phasor/cell_size] to estimate coverage in meters. For low ceilings, reduce Y to save GPU memory. A full 256 × 256 × 256 grid uses about 2 GiB per viewport before fog. Restart the editor after changing this setting.
+		<member name="rendering/phasor/grid_size" type="int" setter="" getter="" default="32">
+			Maximum number of light cells per axis (4 to 256). Phasor fits each axis to the scene within this limit. Larger grids increase GPU memory usage. Restart the editor after changing this setting.
 		</member>
 		<member name="rendering/phasor/shadows/directional_size" type="int" setter="" getter="" default="512">
 			Side length in pixels of the shadow projection for [DirectionalLight3D]. Higher values sharpen silhouettes and use more GPU memory. This resolution is independent of the light grid.

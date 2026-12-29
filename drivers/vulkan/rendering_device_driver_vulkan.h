@@ -76,6 +76,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		VkSubgroupFeatureFlags supported_operations = 0;
 		VkBool32 quad_operations_in_all_stages = false;
 		bool size_control_is_supported = false;
+		bool compute_full_subgroups = false;
 
 		uint32_t supported_stages_flags_rd() const;
 		String supported_stages_desc() const;
@@ -86,6 +87,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	struct ShaderCapabilities {
 		bool shader_float16_is_supported = false;
 		bool shader_int8_is_supported = false;
+		bool draw_parameters = false;
 	};
 
 	struct StorageBufferCapabilities {
@@ -116,6 +118,9 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkAcquireNextImageKHR AcquireNextImageKHR = nullptr;
 		PFN_vkQueuePresentKHR QueuePresentKHR = nullptr;
 		PFN_vkCreateRenderPass2KHR CreateRenderPass2KHR = nullptr;
+		PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2 = nullptr;
+		PFN_vkCmdBeginRendering CmdBeginRendering = nullptr;
+		PFN_vkCmdEndRendering CmdEndRendering = nullptr;
 		PFN_vkCmdEndRenderPass2KHR EndRenderPass2KHR = nullptr;
 
 		// Debug marker extensions.
@@ -166,6 +171,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	bool pipeline_cache_control_support = false;
+	bool loaded_pipeline_cache = false;
+	bool packed_unsigned_dot = false;
+	bool maintenance4_support = false;
+	bool synchronization2_support = false;
+	bool dynamic_rendering_support = false;
+	bool dynamic_rendering_local_read_support = false;
 	bool device_fault_support = false;
 	bool framebuffer_depth_resolve = false;
 #if defined(VK_TRACK_DEVICE_MEMORY)
@@ -214,6 +225,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 
 public:
 	Error initialize(uint32_t p_device_index, uint32_t p_frame_count) override final;
+	bool has_accelerated_packed_unsigned_dot() const { return packed_unsigned_dot; }
+	bool has_pipeline_cache_control() const { return pipeline_cache_control_support; }
+	bool has_loaded_pipeline_cache() const { return loaded_pipeline_cache; }
+	uint32_t fixed_full_subgroup_size() const {
+		return subgroup_capabilities.compute_full_subgroups && subgroup_capabilities.min_size == subgroup_capabilities.max_size ? subgroup_capabilities.size : 0;
+	}
 
 private:
 	/****************/
@@ -466,6 +483,7 @@ private:
 	/*********************/
 
 	struct Framebuffer {
+		LocalVector<VkImageView> views;
 		VkFramebuffer vk_framebuffer = VK_NULL_HANDLE;
 
 		// Only filled in if the framebuffer uses a fragment density map with offsets. Unused otherwise.
@@ -628,7 +646,24 @@ public:
 private:
 	// ----- SUBPASS -----
 
+	struct DynamicPass {
+		struct Target {
+			uint32_t image = AttachmentReference::UNUSED;
+			uint32_t resolve = AttachmentReference::UNUSED;
+			VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+			VkAttachmentStoreOp store = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		};
+		LocalVector<VkFormat> colors;
+		LocalVector<Target> targets;
+		Target depth, stencil;
+		VkFormat depth_format = VK_FORMAT_UNDEFINED;
+		VkFormat stencil_format = VK_FORMAT_UNDEFINED;
+		VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+		uint32_t view_mask = 0;
+	};
+
 	struct RenderPassInfo {
+		DynamicPass *dynamic = nullptr;
 		VkRenderPass vk_render_pass = VK_NULL_HANDLE;
 		bool uses_fragment_density_map = false;
 	};

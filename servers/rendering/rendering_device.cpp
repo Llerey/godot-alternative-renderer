@@ -39,6 +39,7 @@
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
+#include "servers/rendering/pipeline_cache_probe.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
@@ -183,6 +184,10 @@ void RenderingDevice::_configure_draw_graph_flags() {
 #endif
 
 RenderingDevice *RenderingDevice::singleton = nullptr;
+
+// Only the main device owns a disk cache. Pipeline compilers can outlive
+// the worker pool's task submission window during shutdown.
+static SafeFlag pipeline_cache_dirty;
 
 /***************************/
 /**** ID INFRASTRUCTURE ****/
@@ -2291,6 +2296,7 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 				tb.texture = texture->driver_id;
 				tb.src_access = RDD::BARRIER_ACCESS_COPY_WRITE_BIT;
 				tb.prev_layout = p_dst_layout;
+				tb.dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT;
 				tb.next_layout = RDD::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				tb.subresources.aspect = texture->barrier_aspect_flags;
 				tb.subresources.mipmap_count = texture->mipmaps;
@@ -5090,6 +5096,9 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 			p_specialization_constants);
 
 	// Don't print error when it's expected.
+	if (unlikely(PipelineCacheProbe::needs_compilation())) {
+		return RID();
+	}
 	if (unlikely(!pipeline.driver_id && driver->get_driver_workarounds().dont_print_on_render_pipeline_creation_failure)) {
 		return RID();
 	}
@@ -5097,7 +5106,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
 
 	if (pipeline_cache_enabled) {
-		update_pipeline_cache();
+		pipeline_cache_dirty.set();
 	}
 
 	pipeline.shader = p_shader;
@@ -5185,7 +5194,7 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
 
 	if (pipeline_cache_enabled) {
-		update_pipeline_cache();
+		pipeline_cache_dirty.set();
 	}
 
 	pipeline.shader = p_shader;
@@ -5429,7 +5438,7 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
 
 	if (pipeline_cache_enabled) {
-		update_pipeline_cache();
+		pipeline_cache_dirty.set();
 	}
 
 	pipeline.layout_defining_shader = layout_defining_shader_rid;
@@ -8138,6 +8147,11 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	GodotProfileZoneGrouped(_profile_zone, "_execute_frame");
 	_execute_frame(p_present);
 
+	// Coalesce size queries and submit saves from the render thread only.
+	if (pipeline_cache_enabled && pipeline_cache_dirty.clear_if_set()) {
+		update_pipeline_cache();
+	}
+
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
 
@@ -8890,19 +8904,22 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
 	ERR_FAIL_COND(!pipeline_cache_enabled);
 
+	// The save task takes the device mutex to serialize the cache. At
+	// finalization no submissions remain, so join it before taking the lock.
+	if (p_closing && pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
+		pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+
 	_THREAD_SAFE_METHOD_
 
-	{
-		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
-		if (still_saving) {
-			if (p_closing) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
-				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
-			} else {
-				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
-				return;
-			}
+	if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
+			pipeline_cache_dirty.set();
+			return;
 		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
+		pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 	}
 
 	{
@@ -9224,6 +9241,7 @@ void RenderingDevice::finalize() {
 
 	if (pipeline_cache_enabled) {
 		update_pipeline_cache(true);
+		pipeline_cache_dirty.clear();
 		driver->pipeline_cache_free();
 	}
 

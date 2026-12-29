@@ -31,9 +31,14 @@
 #include "particle_process_material.h"
 
 #include "core/config/engine.h"
+#include "core/io/resource_loader.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "core/version.h"
 #include "servers/rendering/rendering_server.h"
+
+#include "modules/modules_enabled.gen.h"
 
 Mutex ParticleProcessMaterial::dirty_materials_mutex;
 SelfList<ParticleProcessMaterial>::List ParticleProcessMaterial::dirty_materials;
@@ -2837,6 +2842,12 @@ ParticleProcessMaterial::ParticleProcessMaterial() :
 	set_color(Color(1, 1, 1, 1));
 
 	current_key.invalid_key = 1;
+#ifdef MODULE_PHASOR_ENABLED
+	// Start the particle simulation shader alongside the loaded draw material.
+	if (ResourceLoader::is_within_load() && OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		_mark_initialized(callable_mp(this, &ParticleProcessMaterial::_queue_shader_change), callable_mp(this, &ParticleProcessMaterial::_update_shader));
+	}
+#endif
 }
 
 ParticleProcessMaterial::~ParticleProcessMaterial() {

@@ -13206,14 +13206,14 @@ msgstr "Размер карты направленных теней"
 msgid "Max Cell Size"
 msgstr "Максимальный размер ячейки"
 
-msgid "Default Daylight"
-msgstr "Дневной свет по умолчанию"
+msgid "Distance Detail"
+msgstr "Детализация по расстоянию"
+
+msgid "Transition"
+msgstr "Переход"
 
 msgid "Budget (ms)"
 msgstr "Бюджет времени (мс)"
 
 msgid "Log Timestamps"
 msgstr "Выводить метки времени"
-
-msgid "Max Viewport Dimension"
-msgstr "Предельный размер окна просмотра"

@@ -3252,8 +3252,8 @@ static void _regenerate_script_doc_cache(bool p_changes) {
 }
 
 void EditorHelp::regenerate_script_doc_cache() {
-	if (_exiting.is_set()) {
-		return; // This deferred call can run after the editor is deleted.
+	if (_exiting.is_set() || loader_thread.is_started()) {
+		return;
 	}
 
 	if (EditorFileSystem::get_singleton()->is_scanning()) {
@@ -3263,7 +3263,6 @@ void EditorHelp::regenerate_script_doc_cache() {
 	}
 
 	_wait_for_thread(worker_thread);
-	_wait_for_thread(loader_thread);
 	_regenerating_script_docs.set();
 	loader_thread.start(_regen_script_doc_thread, EditorFileSystem::get_singleton()->get_filesystem());
 }
@@ -3278,11 +3277,11 @@ void EditorHelp::stop_script_doc_regeneration() {
 		RenderingServer::get_singleton()->sync();
 		MessageQueue::get_singleton()->flush();
 	}
+	_wait_for_thread(loader_thread);
 }
 
 // Runs on worker_thread since it writes to DocData.
 void EditorHelp::_finish_regen_script_doc_thread(void *p_udata) {
-	loader_thread.wait_to_finish();
 	if (_exiting.is_set()) {
 		return; // The docs may be incomplete, so don't mark them as loaded.
 	}
@@ -3308,9 +3307,16 @@ void EditorHelp::_regen_script_doc_thread(void *p_udata) {
 
 	_reload_scripts_documentation(dir);
 
-	// All ResourceLoader::load() calls are done, so we can no longer deadlock with main thread.
-	// Switch to back to worker_thread from loader_thread to resynchronize access to DocData.
-	worker_thread.start(_finish_regen_script_doc_thread, nullptr);
+	// An empty project can finish before Thread::start() has stored the
+	// loader handle. Keep both thread handles owned by the main thread.
+	constexpr auto finish_on_main = +[]() {
+		if (!_exiting.is_set()) {
+			loader_thread.wait_to_finish();
+			_wait_for_thread(worker_thread);
+			worker_thread.start(_finish_regen_script_doc_thread, nullptr);
+		}
+	};
+	callable_mp_static(finish_on_main).call_deferred();
 	_regenerating_script_docs.clear();
 }
 

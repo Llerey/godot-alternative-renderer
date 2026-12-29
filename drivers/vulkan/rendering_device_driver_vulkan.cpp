@@ -35,6 +35,7 @@
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
 #include "drivers/vulkan/vulkan_hooks.h"
+#include "servers/rendering/pipeline_cache_probe.h"
 
 #include <thirdparty/misc/smolv.h>
 
@@ -586,6 +587,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_MAINTENANCE_2_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME, false);
@@ -596,6 +598,8 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SPIRV_1_4_EXTENSION_NAME, false);
 
@@ -931,7 +935,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDevice16BitStorageFeaturesKHR storage_feature = {};
 		VkPhysicalDeviceMultiviewFeatures multiview_features = {};
 		VkPhysicalDevicePipelineCreationCacheControlFeatures pipeline_cache_control_features = {};
-		VkPhysicalDeviceVulkanMemoryModelFeatures memory_model_features = {};
+		VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters = {};
+		VkPhysicalDeviceSubgroupSizeControlFeatures subgroup_features = {};
+		VkPhysicalDeviceMaintenance4Features maintenance4 = {};
+		VkPhysicalDeviceDynamicRenderingFeatures dynamic_rendering = {};
+		VkPhysicalDeviceDynamicRenderingLocalReadFeatures local_read = {};
 		VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features = {};
 		VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
@@ -991,16 +999,43 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &multiview_features;
 		}
 
-		if (enabled_device_extension_names.has(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME)) {
+		VkPhysicalDeviceShaderIntegerDotProductFeatures dot = {};
+		if (physical_device_properties.apiVersion >= VK_API_VERSION_1_3 || enabled_device_extension_names.has(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)) {
+			dot.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
+			dot.pNext = next_features;
+			next_features = &dot;
+		}
+		if (physical_device_properties.apiVersion >= VK_API_VERSION_1_3 || enabled_device_extension_names.has(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME)) {
 			pipeline_cache_control_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES;
 			pipeline_cache_control_features.pNext = next_features;
 			next_features = &pipeline_cache_control_features;
 		}
 
-		if (enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
-			memory_model_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
-			memory_model_features.pNext = next_features;
-			next_features = &memory_model_features;
+		const uint32_t api = physical_device_properties.apiVersion;
+		if (api >= VK_API_VERSION_1_1) {
+			draw_parameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+			draw_parameters.pNext = next_features;
+			next_features = &draw_parameters;
+		}
+		if (api >= VK_API_VERSION_1_3 || enabled_device_extension_names.has(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) {
+			subgroup_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+			subgroup_features.pNext = next_features;
+			next_features = &subgroup_features;
+		}
+		if (api >= VK_API_VERSION_1_3) {
+			maintenance4.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES;
+			maintenance4.pNext = next_features;
+			next_features = &maintenance4;
+		}
+		if (api >= VK_API_VERSION_1_3 || enabled_device_extension_names.has(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+			dynamic_rendering.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+			dynamic_rendering.pNext = next_features;
+			next_features = &dynamic_rendering;
+		}
+		if (api >= VK_API_VERSION_1_4 || enabled_device_extension_names.has(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME)) {
+			local_read.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES;
+			local_read.pNext = next_features;
+			next_features = &local_read;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
@@ -1021,7 +1056,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &raytracing_validation_features;
 		}
 
-		if (enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+		if (api >= VK_API_VERSION_1_3 || enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
 			sync_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
 			sync_2_features.pNext = next_features;
 			next_features = &sync_2_features;
@@ -1037,6 +1072,14 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		device_features_2.pNext = next_features;
 		functions.GetPhysicalDeviceFeatures2(physical_device, &device_features_2);
+
+		shader_capabilities.draw_parameters = draw_parameters.shaderDrawParameters;
+		subgroup_capabilities.size_control_is_supported = subgroup_features.subgroupSizeControl;
+		subgroup_capabilities.compute_full_subgroups = subgroup_features.computeFullSubgroups;
+		maintenance4_support = maintenance4.maintenance4;
+		synchronization2_support = sync_2_features.synchronization2;
+		dynamic_rendering_support = dynamic_rendering.dynamicRendering;
+		dynamic_rendering_local_read_support = dynamic_rendering_support && local_read.dynamicRenderingLocalRead;
 
 		if (use_1_2_features) {
 #ifdef MACOS_ENABLED
@@ -1100,9 +1143,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			storage_buffer_capabilities.storage_input_output_16 = storage_feature.storageInputOutput16;
 		}
 
-		if (enabled_device_extension_names.has(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME)) {
-			pipeline_cache_control_support = pipeline_cache_control_features.pipelineCreationCacheControl;
-		}
+		pipeline_cache_control_support = pipeline_cache_control_features.pipelineCreationCacheControl;
+		packed_unsigned_dot = dot.shaderIntegerDotProduct;
 
 		if (enabled_device_extension_names.has(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
 			device_fault_support = true;
@@ -1134,6 +1176,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceFragmentDensityMapOffsetPropertiesQCOM fdmo_properties = {};
 		VkPhysicalDeviceMultiviewProperties multiview_properties = {};
 		VkPhysicalDeviceSubgroupProperties subgroup_properties = {};
+		VkPhysicalDeviceShaderIntegerDotProductProperties dot_properties = {};
+		if (packed_unsigned_dot) {
+			dot_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES;
+			dot_properties.pNext = next_properties;
+			next_properties = &dot_properties;
+		}
 		VkPhysicalDeviceSubgroupSizeControlProperties subgroup_size_control_properties = {};
 		VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_structure_properties = {};
 		VkPhysicalDeviceRayTracingPipelinePropertiesKHR raytracing_properties = {};
@@ -1145,7 +1193,6 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			subgroup_properties.pNext = next_properties;
 			next_properties = &subgroup_properties;
 
-			subgroup_capabilities.size_control_is_supported = enabled_device_extension_names.has(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
 			if (subgroup_capabilities.size_control_is_supported) {
 				subgroup_size_control_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
 				subgroup_size_control_properties.pNext = next_properties;
@@ -1194,6 +1241,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		functions.GetPhysicalDeviceProperties2(physical_device, &physical_device_properties_2);
 
 		subgroup_capabilities.size = subgroup_properties.subgroupSize;
+		packed_unsigned_dot = packed_unsigned_dot && dot_properties.integerDotProduct4x8BitPackedUnsignedAccelerated;
 		subgroup_capabilities.min_size = subgroup_properties.subgroupSize;
 		subgroup_capabilities.max_size = subgroup_properties.subgroupSize;
 		subgroup_capabilities.supported_stages = subgroup_properties.supportedStages;
@@ -1421,6 +1469,13 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	}
 
 	VkPhysicalDevicePipelineCreationCacheControlFeatures pipeline_cache_control_features = {};
+	VkPhysicalDeviceShaderIntegerDotProductFeatures dot = {};
+	if (packed_unsigned_dot) {
+		dot.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
+		dot.shaderIntegerDotProduct = VK_TRUE;
+		dot.pNext = create_info_next;
+		create_info_next = &dot;
+	}
 	if (pipeline_cache_control_support) {
 		pipeline_cache_control_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES;
 		pipeline_cache_control_features.pNext = create_info_next;
@@ -1480,6 +1535,43 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &ray_query_features;
 	}
 
+	VkPhysicalDeviceSubgroupSizeControlFeatures subgroup_features = {};
+	if (subgroup_capabilities.size_control_is_supported || subgroup_capabilities.compute_full_subgroups) {
+		subgroup_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+		subgroup_features.subgroupSizeControl = subgroup_capabilities.size_control_is_supported;
+		subgroup_features.computeFullSubgroups = subgroup_capabilities.compute_full_subgroups;
+		subgroup_features.pNext = create_info_next;
+		create_info_next = &subgroup_features;
+	}
+	VkPhysicalDeviceMaintenance4Features maintenance4 = {};
+	if (maintenance4_support) {
+		maintenance4.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES;
+		maintenance4.maintenance4 = VK_TRUE;
+		maintenance4.pNext = create_info_next;
+		create_info_next = &maintenance4;
+	}
+	VkPhysicalDeviceSynchronization2Features sync2 = {};
+	if (synchronization2_support) {
+		sync2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+		sync2.synchronization2 = VK_TRUE;
+		sync2.pNext = create_info_next;
+		create_info_next = &sync2;
+	}
+	VkPhysicalDeviceDynamicRenderingFeatures dynamic_rendering = {};
+	if (dynamic_rendering_support) {
+		dynamic_rendering.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+		dynamic_rendering.dynamicRendering = VK_TRUE;
+		dynamic_rendering.pNext = create_info_next;
+		create_info_next = &dynamic_rendering;
+	}
+	VkPhysicalDeviceDynamicRenderingLocalReadFeatures local_read = {};
+	if (dynamic_rendering_local_read_support) {
+		local_read.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES;
+		local_read.dynamicRenderingLocalRead = VK_TRUE;
+		local_read.pNext = create_info_next;
+		create_info_next = &local_read;
+	}
+	VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters = {};
 	VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
 	VkPhysicalDevice16BitStorageFeaturesKHR storage_features = {};
 	VkPhysicalDeviceMultiviewFeatures multiview_features = {};
@@ -1499,7 +1591,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		vulkan_1_1_features.variablePointers = 0;
 		vulkan_1_1_features.protectedMemory = 0;
 		vulkan_1_1_features.samplerYcbcrConversion = 0;
-		vulkan_1_1_features.shaderDrawParameters = 0;
+		vulkan_1_1_features.shaderDrawParameters = shader_capabilities.draw_parameters;
 		create_info_next = &vulkan_1_1_features;
 	} else {
 		// On Vulkan 1.0 and 1.1 we use our older structs to initialize these features.
@@ -1513,6 +1605,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 
 		const bool enable_1_1_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_1;
 		if (enable_1_1_features) {
+			if (shader_capabilities.draw_parameters) {
+				draw_parameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+				draw_parameters.shaderDrawParameters = VK_TRUE;
+				draw_parameters.pNext = create_info_next;
+				create_info_next = &draw_parameters;
+			}
 			multiview_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
 			multiview_features.pNext = create_info_next;
 			multiview_features.multiview = multiview_capabilities.is_supported;
@@ -1547,6 +1645,18 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
 	if (functions.GetDeviceProcAddr != nullptr) {
+		if (dynamic_rendering_local_read_support) {
+			const bool core = physical_device_properties.apiVersion >= VK_API_VERSION_1_3;
+			device_functions.CmdBeginRendering = PFN_vkCmdBeginRendering(functions.GetDeviceProcAddr(vk_device, core ? "vkCmdBeginRendering" : "vkCmdBeginRenderingKHR"));
+			device_functions.CmdEndRendering = PFN_vkCmdEndRendering(functions.GetDeviceProcAddr(vk_device, core ? "vkCmdEndRendering" : "vkCmdEndRenderingKHR"));
+			ERR_FAIL_NULL_V(device_functions.CmdBeginRendering, ERR_CANT_CREATE);
+			ERR_FAIL_NULL_V(device_functions.CmdEndRendering, ERR_CANT_CREATE);
+		}
+		if (synchronization2_support) {
+			const char *name = physical_device_properties.apiVersion >= VK_API_VERSION_1_3 ? "vkCmdPipelineBarrier2" : "vkCmdPipelineBarrier2KHR";
+			device_functions.CmdPipelineBarrier2 = PFN_vkCmdPipelineBarrier2(functions.GetDeviceProcAddr(vk_device, name));
+			ERR_FAIL_NULL_V(device_functions.CmdPipelineBarrier2, ERR_CANT_CREATE);
+		}
 		device_functions.CreateSwapchainKHR = PFN_vkCreateSwapchainKHR(functions.GetDeviceProcAddr(vk_device, "vkCreateSwapchainKHR"));
 		device_functions.DestroySwapchainKHR = PFN_vkDestroySwapchainKHR(functions.GetDeviceProcAddr(vk_device, "vkDestroySwapchainKHR"));
 		device_functions.GetSwapchainImagesKHR = PFN_vkGetSwapchainImagesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetSwapchainImagesKHR"));
@@ -1967,6 +2077,12 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 	}
 #endif
 
+	shader_container_format.set_device_target(physical_device_properties.apiVersion, maintenance4_support);
+	print_verbose(vformat("Vulkan accelerated unsigned dot 4x8=%d, pipeline cache control=%d", int(packed_unsigned_dot), int(pipeline_cache_control_support)));
+	print_verbose(vformat("Vulkan shader target 1.%d, compute SPIR-V 1.%d, fragment SPIR-V 1.%d, full subgroups=%d, draw parameters=%d, sync2=%d, dynamic rendering=%d, local read=%d",
+			VK_API_VERSION_MINOR(shader_container_format.get_shader_language_version()), (shader_container_format.get_shader_spirv_version(SHADER_STAGE_COMPUTE) >> 8) & 255,
+			(shader_container_format.get_shader_spirv_version(SHADER_STAGE_FRAGMENT) >> 8) & 255,
+			int(subgroup_capabilities.compute_full_subgroups), int(shader_capabilities.draw_parameters), int(synchronization2_support), int(dynamic_rendering_support), int(dynamic_rendering_local_read_support)));
 	shader_container_format.set_debug_info_enabled(Engine::get_singleton()->is_generate_spirv_debug_info_enabled());
 
 #if RECORD_PIPELINE_STATISTICS
@@ -2993,6 +3109,19 @@ static VkPipelineStageFlags _remove_pipeline_stage_shader_bits(VkPipelineStageFl
 	return p_flags;
 }
 
+// RenderingDevice groups blits and clears with copies, but tracks MSAA
+// resolves independently. Preserve that distinction in synchronization2.
+static VkPipelineStageFlags2 _vk_transfer_stages(VkPipelineStageFlags p_mask, BitField<RDD::PipelineStageBits> p_stages) {
+	VkPipelineStageFlags2 stages = p_mask & ~VK_PIPELINE_STAGE_TRANSFER_BIT;
+	if (p_stages.has_flag(RDD::PIPELINE_STAGE_COPY_BIT)) {
+		stages |= VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+	}
+	if (p_stages.has_flag(RDD::PIPELINE_STAGE_RESOLVE_BIT)) {
+		stages |= VK_PIPELINE_STAGE_2_RESOLVE_BIT;
+	}
+	return stages;
+}
+
 void RenderingDeviceDriverVulkan::command_pipeline_barrier(
 		CommandBufferID p_cmd_buffer,
 		BitField<PipelineStageBits> p_src_stages,
@@ -3001,124 +3130,173 @@ void RenderingDeviceDriverVulkan::command_pipeline_barrier(
 		VectorView<BufferBarrier> p_buffer_barriers,
 		VectorView<TextureBarrier> p_texture_barriers,
 		VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) {
-	VkMemoryBarrier *vk_memory_barriers = ALLOCA_ARRAY(VkMemoryBarrier, p_memory_barriers.size());
-	for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
-		vk_memory_barriers[i] = {};
-		vk_memory_barriers[i].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-		vk_memory_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_memory_barriers[i].src_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-		vk_memory_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_memory_barriers[i].dst_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-	}
+	// Translate resource ranges and access masks once for both Vulkan ABIs.
+	auto emit = [&](auto p_sync2) {
+		constexpr bool sync2 = decltype(p_sync2)::value;
+		using MemoryBarrierType = std::conditional_t<sync2, VkMemoryBarrier2, VkMemoryBarrier>;
+		using BufferMemoryBarrierType = std::conditional_t<sync2, VkBufferMemoryBarrier2, VkBufferMemoryBarrier>;
+		using ImageMemoryBarrierType = std::conditional_t<sync2, VkImageMemoryBarrier2, VkImageMemoryBarrier>;
+		VkPipelineStageFlags src_stage_flags = _rd_to_vk_pipeline_stages(p_src_stages);
+		VkPipelineStageFlags dst_stage_flags = _rd_to_vk_pipeline_stages(p_dst_stages);
+		VkPipelineStageFlags accel_src_stages = src_stage_flags;
+		VkPipelineStageFlags accel_dst_stages = dst_stage_flags;
 
-	VkBufferMemoryBarrier *vk_buffer_barriers = ALLOCA_ARRAY(VkBufferMemoryBarrier, p_buffer_barriers.size());
-	for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
-		vk_buffer_barriers[i] = {};
-		vk_buffer_barriers[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-		vk_buffer_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		vk_buffer_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		vk_buffer_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].src_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-		vk_buffer_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].dst_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-		vk_buffer_barriers[i].buffer = ((const BufferInfo *)p_buffer_barriers[i].buffer.id)->vk_buffer;
-		vk_buffer_barriers[i].offset = p_buffer_barriers[i].offset;
-		vk_buffer_barriers[i].size = p_buffer_barriers[i].size;
-	}
-
-	VkImageMemoryBarrier *vk_image_barriers = ALLOCA_ARRAY(VkImageMemoryBarrier, p_texture_barriers.size());
-	for (uint32_t i = 0; i < p_texture_barriers.size(); i++) {
-		const TextureInfo *tex_info = (const TextureInfo *)p_texture_barriers[i].texture.id;
-		vk_image_barriers[i] = {};
-		vk_image_barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-		vk_image_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_texture_barriers[i].src_access);
-		vk_image_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_texture_barriers[i].dst_access);
-		vk_image_barriers[i].oldLayout = RD_TO_VK_LAYOUT[p_texture_barriers[i].prev_layout];
-		vk_image_barriers[i].newLayout = RD_TO_VK_LAYOUT[p_texture_barriers[i].next_layout];
-		vk_image_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		vk_image_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		vk_image_barriers[i].image = tex_info->vk_view_create_info.image;
-		vk_image_barriers[i].subresourceRange.aspectMask = (VkImageAspectFlags)p_texture_barriers[i].subresources.aspect;
-		vk_image_barriers[i].subresourceRange.baseMipLevel = p_texture_barriers[i].subresources.base_mipmap;
-		vk_image_barriers[i].subresourceRange.levelCount = p_texture_barriers[i].subresources.mipmap_count;
-		vk_image_barriers[i].subresourceRange.baseArrayLayer = p_texture_barriers[i].subresources.base_layer;
-		vk_image_barriers[i].subresourceRange.layerCount = p_texture_barriers[i].subresources.layer_count;
-	}
-
-	VkPipelineStageFlags src_stage_flags = _rd_to_vk_pipeline_stages(p_src_stages);
-	VkPipelineStageFlags dst_stage_flags = _rd_to_vk_pipeline_stages(p_dst_stages);
-	VkPipelineStageFlags accel_src_stages = src_stage_flags;
-	VkPipelineStageFlags accel_dst_stages = dst_stage_flags;
-
-	VkBufferMemoryBarrier *vk_accel_barriers = ALLOCA_ARRAY(VkBufferMemoryBarrier, p_acceleration_structure_barriers.size());
-	for (uint32_t i = 0; i < p_acceleration_structure_barriers.size(); i++) {
-		VkAccessFlags src_access = _rd_to_vk_access_flags(p_acceleration_structure_barriers[i].src_access);
-		VkAccessFlags dst_access = _rd_to_vk_access_flags(p_acceleration_structure_barriers[i].dst_access);
-
-		if (!ray_query_support) {
-			// If the rayQuery feature is not enabled and a memory barrier srcAccessMask includes
-			// VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR, srcStageMask must not include any of the
-			// VK_PIPELINE_STAGE_*_SHADER_BIT stages except VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
-			if ((src_access & VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR) != 0) {
-				accel_src_stages &= _remove_pipeline_stage_shader_bits(accel_src_stages);
+		MemoryBarrierType *vk_memory_barriers = ALLOCA_ARRAY(MemoryBarrierType, p_memory_barriers.size());
+		for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
+			vk_memory_barriers[i] = {};
+			vk_memory_barriers[i].sType = sync2 ? VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 : VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+			if constexpr (sync2) {
+				vk_memory_barriers[i].srcStageMask = _vk_transfer_stages(src_stage_flags, p_src_stages);
+				vk_memory_barriers[i].dstStageMask = _vk_transfer_stages(dst_stage_flags, p_dst_stages);
 			}
-
-			// If the rayQuery feature is not enabled and a memory barrier dstAccessMask includes
-			// VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR, dstStageMask must not include any of the
-			// VK_PIPELINE_STAGE_*_SHADER_BIT stages except VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
-			if ((dst_access & VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR) != 0) {
-				accel_dst_stages = _remove_pipeline_stage_shader_bits(accel_dst_stages);
-			}
+			vk_memory_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_memory_barriers[i].src_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+			vk_memory_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_memory_barriers[i].dst_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 		}
 
-		const AccelerationStructureInfo *accel_info = (const AccelerationStructureInfo *)p_acceleration_structure_barriers[i].acceleration_structure.id;
-		vk_accel_barriers[i] = {};
-		vk_accel_barriers[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-		vk_accel_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		vk_accel_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		vk_accel_barriers[i].srcAccessMask = src_access;
-		vk_accel_barriers[i].dstAccessMask = dst_access;
-		vk_accel_barriers[i].buffer = ((const BufferInfo *)accel_info->buffer.id)->vk_buffer;
-		vk_accel_barriers[i].offset = p_acceleration_structure_barriers[i].offset;
-		vk_accel_barriers[i].size = p_acceleration_structure_barriers[i].size;
-	}
+		BufferMemoryBarrierType *vk_buffer_barriers = ALLOCA_ARRAY(BufferMemoryBarrierType, p_buffer_barriers.size() + p_acceleration_structure_barriers.size());
+		for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
+			vk_buffer_barriers[i] = {};
+			vk_buffer_barriers[i].sType = sync2 ? VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 : VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+			if constexpr (sync2) {
+				vk_buffer_barriers[i].srcStageMask = _vk_transfer_stages(src_stage_flags, p_src_stages);
+				vk_buffer_barriers[i].dstStageMask = _vk_transfer_stages(dst_stage_flags, p_dst_stages);
+			}
+			vk_buffer_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			vk_buffer_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			vk_buffer_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].src_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+			vk_buffer_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].dst_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+			vk_buffer_barriers[i].buffer = ((const BufferInfo *)p_buffer_barriers[i].buffer.id)->vk_buffer;
+			vk_buffer_barriers[i].offset = p_buffer_barriers[i].offset;
+			vk_buffer_barriers[i].size = p_buffer_barriers[i].size;
+		}
+
+		ImageMemoryBarrierType *vk_image_barriers = ALLOCA_ARRAY(ImageMemoryBarrierType, p_texture_barriers.size());
+		for (uint32_t i = 0; i < p_texture_barriers.size(); i++) {
+			const TextureInfo *tex_info = (const TextureInfo *)p_texture_barriers[i].texture.id;
+			vk_image_barriers[i] = {};
+			vk_image_barriers[i].sType = sync2 ? VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 : VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			if constexpr (sync2) {
+				vk_image_barriers[i].srcStageMask = _vk_transfer_stages(src_stage_flags, p_src_stages);
+				vk_image_barriers[i].dstStageMask = _vk_transfer_stages(dst_stage_flags, p_dst_stages);
+			}
+			vk_image_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_texture_barriers[i].src_access);
+			vk_image_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_texture_barriers[i].dst_access);
+			vk_image_barriers[i].oldLayout = RD_TO_VK_LAYOUT[p_texture_barriers[i].prev_layout];
+			vk_image_barriers[i].newLayout = RD_TO_VK_LAYOUT[p_texture_barriers[i].next_layout];
+			vk_image_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			vk_image_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			vk_image_barriers[i].image = tex_info->vk_view_create_info.image;
+			vk_image_barriers[i].subresourceRange.aspectMask = (VkImageAspectFlags)p_texture_barriers[i].subresources.aspect;
+			vk_image_barriers[i].subresourceRange.baseMipLevel = p_texture_barriers[i].subresources.base_mipmap;
+			vk_image_barriers[i].subresourceRange.levelCount = p_texture_barriers[i].subresources.mipmap_count;
+			vk_image_barriers[i].subresourceRange.baseArrayLayer = p_texture_barriers[i].subresources.base_layer;
+			vk_image_barriers[i].subresourceRange.layerCount = p_texture_barriers[i].subresources.layer_count;
+		}
+
+		BufferMemoryBarrierType *vk_accel_barriers = vk_buffer_barriers + p_buffer_barriers.size();
+		for (uint32_t i = 0; i < p_acceleration_structure_barriers.size(); i++) {
+			VkAccessFlags src_access = _rd_to_vk_access_flags(p_acceleration_structure_barriers[i].src_access);
+			VkAccessFlags dst_access = _rd_to_vk_access_flags(p_acceleration_structure_barriers[i].dst_access);
+
+			if (!ray_query_support) {
+				// If the rayQuery feature is not enabled and a memory barrier srcAccessMask includes
+				// VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR, srcStageMask must not include any of the
+				// VK_PIPELINE_STAGE_*_SHADER_BIT stages except VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
+				if ((src_access & VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR) != 0) {
+					accel_src_stages &= _remove_pipeline_stage_shader_bits(accel_src_stages);
+				}
+
+				// If the rayQuery feature is not enabled and a memory barrier dstAccessMask includes
+				// VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR, dstStageMask must not include any of the
+				// VK_PIPELINE_STAGE_*_SHADER_BIT stages except VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
+				if ((dst_access & VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR) != 0) {
+					accel_dst_stages = _remove_pipeline_stage_shader_bits(accel_dst_stages);
+				}
+			}
+
+			const AccelerationStructureInfo *accel_info = (const AccelerationStructureInfo *)p_acceleration_structure_barriers[i].acceleration_structure.id;
+			vk_accel_barriers[i] = {};
+			vk_accel_barriers[i].sType = sync2 ? VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 : VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+			if constexpr (sync2) {
+				vk_accel_barriers[i].srcStageMask = _vk_transfer_stages(accel_src_stages, p_src_stages);
+				vk_accel_barriers[i].dstStageMask = _vk_transfer_stages(accel_dst_stages, p_dst_stages);
+			}
+			vk_accel_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			vk_accel_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			vk_accel_barriers[i].srcAccessMask = src_access;
+			vk_accel_barriers[i].dstAccessMask = dst_access;
+			vk_accel_barriers[i].buffer = ((const BufferInfo *)accel_info->buffer.id)->vk_buffer;
+			vk_accel_barriers[i].offset = p_acceleration_structure_barriers[i].offset;
+			vk_accel_barriers[i].size = p_acceleration_structure_barriers[i].size;
+		}
 
 #if PRINT_NATIVE_COMMANDS
-	print_line(vformat("vkCmdPipelineBarrier MEMORY %d BUFFER %d TEXTURE %d ACCELERATION STRUCTURE %d", p_memory_barriers.size(), p_buffer_barriers.size(), p_texture_barriers.size(), p_acceleration_structure_barriers.size()));
-	for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
-		print_line(vformat("  VkMemoryBarrier #%d src 0x%uX dst 0x%uX", i, vk_memory_barriers[i].srcAccessMask, vk_memory_barriers[i].dstAccessMask));
-	}
+		print_line(vformat("vkCmdPipelineBarrier MEMORY %d BUFFER %d TEXTURE %d ACCELERATION STRUCTURE %d", p_memory_barriers.size(), p_buffer_barriers.size(), p_texture_barriers.size(), p_acceleration_structure_barriers.size()));
+		for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
+			print_line(vformat("  VkMemoryBarrier #%d src 0x%uX dst 0x%uX", i, vk_memory_barriers[i].srcAccessMask, vk_memory_barriers[i].dstAccessMask));
+		}
 
-	for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
-		print_line(vformat("  VkBufferMemoryBarrier #%d src 0x%uX dst 0x%uX buffer 0x%ux", i, vk_buffer_barriers[i].srcAccessMask, vk_buffer_barriers[i].dstAccessMask, uint64_t(vk_buffer_barriers[i].buffer)));
-	}
+		for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
+			print_line(vformat("  VkBufferMemoryBarrier #%d src 0x%uX dst 0x%uX buffer 0x%ux", i, vk_buffer_barriers[i].srcAccessMask, vk_buffer_barriers[i].dstAccessMask, uint64_t(vk_buffer_barriers[i].buffer)));
+		}
 
-	for (uint32_t i = 0; i < p_texture_barriers.size(); i++) {
-		print_line(vformat("  VkImageMemoryBarrier #%d src 0x%uX dst 0x%uX image 0x%ux old %d new %d (%d %d %d %d)", i, vk_image_barriers[i].srcAccessMask, vk_image_barriers[i].dstAccessMask,
-				uint64_t(vk_image_barriers[i].image), vk_image_barriers[i].oldLayout, vk_image_barriers[i].newLayout, vk_image_barriers[i].subresourceRange.baseMipLevel, vk_image_barriers[i].subresourceRange.levelCount,
-				vk_image_barriers[i].subresourceRange.baseArrayLayer, vk_image_barriers[i].subresourceRange.layerCount));
-	}
+		for (uint32_t i = 0; i < p_texture_barriers.size(); i++) {
+			print_line(vformat("  VkImageMemoryBarrier #%d src 0x%uX dst 0x%uX image 0x%ux old %d new %d (%d %d %d %d)", i, vk_image_barriers[i].srcAccessMask, vk_image_barriers[i].dstAccessMask,
+					uint64_t(vk_image_barriers[i].image), vk_image_barriers[i].oldLayout, vk_image_barriers[i].newLayout, vk_image_barriers[i].subresourceRange.baseMipLevel, vk_image_barriers[i].subresourceRange.levelCount,
+					vk_image_barriers[i].subresourceRange.baseArrayLayer, vk_image_barriers[i].subresourceRange.layerCount));
+		}
 
-	for (uint32_t i = 0; i < p_acceleration_structure_barriers.size(); i++) {
-		print_line(vformat("  VkBufferMemoryBarrier #%d src 0x%uX dst 0x%uX acceleration structure buffer 0x%ux", i, vk_accel_barriers[i].srcAccessMask, vk_accel_barriers[i].dstAccessMask, uint64_t(vk_accel_barriers[i].buffer)));
-	}
+		for (uint32_t i = 0; i < p_acceleration_structure_barriers.size(); i++) {
+			print_line(vformat("  VkBufferMemoryBarrier #%d src 0x%uX dst 0x%uX acceleration structure buffer 0x%ux", i, vk_accel_barriers[i].srcAccessMask, vk_accel_barriers[i].dstAccessMask, uint64_t(vk_accel_barriers[i].buffer)));
+		}
 #endif
 
-	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
-	vkCmdPipelineBarrier(
-			command_buffer->vk_command_buffer,
-			src_stage_flags,
-			dst_stage_flags,
-			0,
-			p_memory_barriers.size(), vk_memory_barriers,
-			p_buffer_barriers.size(), vk_buffer_barriers,
-			p_texture_barriers.size(), vk_image_barriers);
+		const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+		if constexpr (sync2) {
+			VkDependencyInfo info = {};
+			info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+			info.memoryBarrierCount = p_memory_barriers.size();
+			info.pMemoryBarriers = vk_memory_barriers;
+			info.bufferMemoryBarrierCount = p_buffer_barriers.size() + p_acceleration_structure_barriers.size();
+			info.pBufferMemoryBarriers = vk_buffer_barriers;
+			info.imageMemoryBarrierCount = p_texture_barriers.size();
+			info.pImageMemoryBarriers = vk_image_barriers;
+			// A pure execution dependency still requires a pair of stage masks.
+			VkMemoryBarrier2 execution = {};
+			if (!info.memoryBarrierCount && !info.bufferMemoryBarrierCount && !info.imageMemoryBarrierCount) {
+				execution.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+				execution.srcStageMask = _vk_transfer_stages(src_stage_flags, p_src_stages);
+				execution.dstStageMask = _vk_transfer_stages(dst_stage_flags, p_dst_stages);
+				info.memoryBarrierCount = 1;
+				info.pMemoryBarriers = &execution;
+			}
+			device_functions.CmdPipelineBarrier2(command_buffer->vk_command_buffer, &info);
+		} else {
+			vkCmdPipelineBarrier(
+					command_buffer->vk_command_buffer,
+					src_stage_flags,
+					dst_stage_flags,
+					0,
+					p_memory_barriers.size(), vk_memory_barriers,
+					p_buffer_barriers.size(), vk_buffer_barriers,
+					p_texture_barriers.size(), vk_image_barriers);
 
-	if (p_acceleration_structure_barriers.size() > 0) {
-		vkCmdPipelineBarrier(
-				command_buffer->vk_command_buffer,
-				accel_src_stages,
-				accel_dst_stages,
-				0,
-				0, nullptr,
-				p_acceleration_structure_barriers.size(), vk_accel_barriers,
-				0, nullptr);
+			if (p_acceleration_structure_barriers.size() > 0) {
+				vkCmdPipelineBarrier(
+						command_buffer->vk_command_buffer,
+						accel_src_stages,
+						accel_dst_stages,
+						0,
+						0, nullptr,
+						p_acceleration_structure_barriers.size(), vk_accel_barriers,
+						0, nullptr);
+			}
+		}
+	};
+	if (synchronization2_support) {
+		emit(std::true_type{});
+	} else {
+		emit(std::false_type{});
 	}
 }
 
@@ -3572,6 +3750,17 @@ bool RenderingDeviceDriverVulkan::command_buffer_begin_secondary(CommandBufferID
 	inheritance_info.renderPass = render_pass->vk_render_pass;
 	inheritance_info.subpass = p_subpass;
 	inheritance_info.framebuffer = framebuffer->vk_framebuffer;
+	VkCommandBufferInheritanceRenderingInfo rendering = {};
+	if (const DynamicPass *pass = render_pass->dynamic) {
+		rendering.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO;
+		rendering.viewMask = pass->view_mask;
+		rendering.colorAttachmentCount = pass->colors.size();
+		rendering.pColorAttachmentFormats = pass->colors.ptr();
+		rendering.depthAttachmentFormat = pass->depth_format;
+		rendering.stencilAttachmentFormat = pass->stencil_format;
+		rendering.rasterizationSamples = pass->samples;
+		inheritance_info.pNext = &rendering;
+	}
 
 	VkCommandBufferBeginInfo cmd_buf_begin_info = {};
 	cmd_buf_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -4270,6 +4459,15 @@ void RenderingDeviceDriverVulkan::swap_chain_free(SwapChainID p_swap_chain) {
 RDD::FramebufferID RenderingDeviceDriverVulkan::framebuffer_create(RenderPassID p_render_pass, VectorView<TextureID> p_attachments, uint32_t p_width, uint32_t p_height) {
 	RenderPassInfo *render_pass = (RenderPassInfo *)(p_render_pass.id);
 
+	if (render_pass->dynamic) {
+		Framebuffer *framebuffer = memnew(Framebuffer);
+		framebuffer->views.resize(p_attachments.size());
+		for (uint32_t i = 0; i < p_attachments.size(); ++i) {
+			framebuffer->views[i] = ((const TextureInfo *)p_attachments[i].id)->vk_view;
+		}
+		return FramebufferID(framebuffer);
+	}
+
 	uint32_t fragment_density_map_offsets_layers = 0;
 	VkImageView *vk_img_views = ALLOCA_ARRAY(VkImageView, p_attachments.size());
 	for (uint32_t i = 0; i < p_attachments.size(); i++) {
@@ -4518,6 +4716,12 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		VkPipelineShaderStageCreateInfo create_info = {};
 		create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		create_info.stage = RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader_refl.stages_vector[i]];
+		// Workgroup sizes supplied by specialization constants are not known here.
+		if (create_info.stage == VK_SHADER_STAGE_COMPUTE_BIT && subgroup_capabilities.compute_full_subgroups &&
+				subgroup_capabilities.size != 0 && shader_refl.compute_local_size[0] > 0 && shader_refl.compute_local_size[0] != UINT32_MAX &&
+				shader_refl.compute_local_size[0] % subgroup_capabilities.size == 0) {
+			create_info.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+		}
 		create_info.module = vk_module;
 		create_info.pName = "main";
 		shader_info.vk_stages_create_info.push_back(create_info);
@@ -5412,6 +5616,7 @@ bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p
 			WARN_PRINT("vkCreatePipelinecache failed with error " + itos(err) + ".");
 			return false;
 		}
+		loaded_pipeline_cache = cache_info.initialDataSize != 0;
 	}
 
 	return true;
@@ -5503,6 +5708,51 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 		vk_attachments[i].finalLayout = RD_TO_VK_LAYOUT[p_attachments[i].final_layout];
 	}
 
+	// Standalone geometry passes already have their layouts established by
+	// the render graph. Swapchain, input attachment, VRS and depth resolve
+	// passes own extra transitions or subpass dependencies.
+	if (device_functions.CmdBeginRendering && p_subpasses.size() == 1 && !p_subpass_dependencies.size() &&
+			p_fragment_density_map_attachment.attachment == AttachmentReference::UNUSED) {
+		const Subpass &pass = p_subpasses[0];
+		const uint32_t depth = pass.depth_stencil_reference.attachment;
+		bool eligible = depth != AttachmentReference::UNUSED && format_has_depth(p_attachments[depth].format) &&
+				pass.depth_resolve_reference.attachment == AttachmentReference::UNUSED &&
+				pass.fragment_shading_rate_reference.attachment == AttachmentReference::UNUSED &&
+				pass.input_references.is_empty() && pass.preserve_attachments.is_empty() && !pass.color_references.is_empty();
+		for (uint32_t i = 0; eligible && i < pass.color_references.size(); ++i) {
+			const uint32_t image = pass.color_references[i].attachment;
+			eligible = image != AttachmentReference::UNUSED;
+			if (eligible && !pass.resolve_references.is_empty() && pass.resolve_references[i].attachment != AttachmentReference::UNUSED) {
+				// Only normalized and floating-point targets use average resolve.
+				const VkFormat format = vk_attachments[image].format;
+				eligible = format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R16_SFLOAT ||
+						format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+			}
+		}
+		if (eligible) {
+			RenderPassInfo *render_pass = VersatileResource::allocate<RenderPassInfo>(resources_allocator);
+			DynamicPass *dynamic = memnew(DynamicPass);
+			render_pass->dynamic = dynamic;
+			dynamic->view_mask = p_view_count > 1 ? view_mask : 0;
+			const auto &ds = vk_attachments[depth];
+			dynamic->depth_format = ds.format;
+			dynamic->samples = ds.samples;
+			dynamic->depth = { depth, AttachmentReference::UNUSED, ds.loadOp, ds.storeOp };
+			if (format_has_stencil(p_attachments[depth].format)) {
+				dynamic->stencil_format = ds.format;
+				dynamic->stencil = { depth, AttachmentReference::UNUSED, ds.stencilLoadOp, ds.stencilStoreOp };
+			}
+			for (uint32_t i = 0; i < pass.color_references.size(); ++i) {
+				const uint32_t image = pass.color_references[i].attachment;
+				const uint32_t resolve = pass.resolve_references.is_empty() ? AttachmentReference::UNUSED : pass.resolve_references[i].attachment;
+				const auto &color = vk_attachments[image];
+				dynamic->colors.push_back(color.format);
+				dynamic->targets.push_back({ image, resolve, color.loadOp, color.storeOp });
+			}
+			return RenderPassID(render_pass);
+		}
+	}
+
 	VkSubpassDescription2KHR *vk_subpasses = ALLOCA_ARRAY(VkSubpassDescription2KHR, p_subpasses.size());
 	for (uint32_t i = 0; i < p_subpasses.size(); i++) {
 		VkAttachmentReference2KHR *vk_subpass_input_attachments = ALLOCA_ARRAY(VkAttachmentReference2KHR, p_subpasses[i].input_references.size());
@@ -5578,7 +5828,7 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 		}
 	}
 
-	VkSubpassDependency2KHR *vk_subpass_dependencies = ALLOCA_ARRAY(VkSubpassDependency2KHR, p_subpass_dependencies.size());
+	VkSubpassDependency2KHR *vk_subpass_dependencies = ALLOCA_ARRAY(VkSubpassDependency2KHR, p_subpass_dependencies.size() + p_subpasses.size());
 	for (uint32_t i = 0; i < p_subpass_dependencies.size(); i++) {
 		vk_subpass_dependencies[i] = {};
 		vk_subpass_dependencies[i].sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
@@ -5588,6 +5838,36 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 		vk_subpass_dependencies[i].dstStageMask = _rd_to_vk_pipeline_stages(p_subpass_dependencies[i].dst_stages);
 		vk_subpass_dependencies[i].srcAccessMask = _rd_to_vk_access_flags(p_subpass_dependencies[i].src_access);
 		vk_subpass_dependencies[i].dstAccessMask = _rd_to_vk_access_flags(p_subpass_dependencies[i].dst_access);
+
+		// Attachment-only dependencies between subpasses can advance per tile.
+		// Shader storage or external dependencies still need their full scope.
+		constexpr VkAccessFlags attachment_access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+				VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+		auto &dep = vk_subpass_dependencies[i];
+		if (dep.srcSubpass < dep.dstSubpass && dep.dstSubpass < p_subpasses.size() &&
+				(dep.dstAccessMask & VK_ACCESS_INPUT_ATTACHMENT_READ_BIT) && !((dep.srcAccessMask | dep.dstAccessMask) & ~attachment_access)) {
+			dep.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+		}
+	}
+
+	// The final layout transition of an input attachment is a write.
+	// Publish it to the next color pass even if the render graph sees the
+	// same color layout on both sides of the frame boundary.
+	uint32_t dependency_count = p_subpass_dependencies.size();
+	for (uint32_t i = 0; i < p_subpasses.size(); ++i) {
+		if (p_subpasses[i].input_references.is_empty()) {
+			continue;
+		}
+		auto &dep = vk_subpass_dependencies[dependency_count++];
+		dep = {};
+		dep.sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
+		dep.srcSubpass = i;
+		dep.dstSubpass = VK_SUBPASS_EXTERNAL;
+		dep.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		dep.srcAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		dep.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 	}
 
 	VkRenderPassCreateInfo2KHR create_info = {};
@@ -5596,7 +5876,7 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 	create_info.pAttachments = vk_attachments;
 	create_info.subpassCount = p_subpasses.size();
 	create_info.pSubpasses = vk_subpasses;
-	create_info.dependencyCount = p_subpass_dependencies.size();
+	create_info.dependencyCount = dependency_count;
 	create_info.pDependencies = vk_subpass_dependencies;
 	create_info.correlatedViewMaskCount = p_view_count == 1 ? 0 : 1;
 	create_info.pCorrelatedViewMasks = p_view_count == 1 ? nullptr : &correlation_mask;
@@ -5646,7 +5926,11 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 
 void RenderingDeviceDriverVulkan::render_pass_free(RenderPassID p_render_pass) {
 	RenderPassInfo *render_pass = (RenderPassInfo *)(p_render_pass.id);
-	vkDestroyRenderPass(vk_device, render_pass->vk_render_pass, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_RENDER_PASS));
+	if (render_pass->dynamic) {
+		memdelete(render_pass->dynamic);
+	} else {
+		vkDestroyRenderPass(vk_device, render_pass->vk_render_pass, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_RENDER_PASS));
+	}
 	VersatileResource::free<RenderPassInfo>(resources_allocator, render_pass);
 }
 
@@ -5658,6 +5942,50 @@ void RenderingDeviceDriverVulkan::command_begin_render_pass(CommandBufferID p_cm
 	CommandBufferInfo *command_buffer = (CommandBufferInfo *)(p_cmd_buffer.id);
 	RenderPassInfo *render_pass = (RenderPassInfo *)(p_render_pass.id);
 	Framebuffer *framebuffer = (Framebuffer *)(p_framebuffer.id);
+
+	if (const DynamicPass *pass = render_pass->dynamic) {
+		auto attachment = [&](const DynamicPass::Target &target, VkImageLayout layout) {
+			VkRenderingAttachmentInfo info = {};
+			info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+			info.imageView = framebuffer->views[target.image];
+			info.imageLayout = layout;
+			info.loadOp = target.load;
+			info.storeOp = target.store;
+			if (target.load == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+				memcpy(&info.clearValue, &p_clear_values[target.image], sizeof(VkClearValue));
+			}
+			if (target.resolve != AttachmentReference::UNUSED) {
+				info.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+				info.resolveImageView = framebuffer->views[target.resolve];
+				info.resolveImageLayout = layout;
+			}
+			return info;
+		};
+		VkRenderingAttachmentInfo *colors = ALLOCA_ARRAY(VkRenderingAttachmentInfo, pass->targets.size());
+		for (uint32_t i = 0; i < pass->targets.size(); ++i) {
+			colors[i] = attachment(pass->targets[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+		}
+		const VkRenderingAttachmentInfo depth = attachment(pass->depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+		VkRenderingAttachmentInfo stencil = {};
+		VkRenderingInfo info = {};
+		info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+		info.flags = p_cmd_buffer_type == COMMAND_BUFFER_TYPE_PRIMARY ? 0 : VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
+		info.renderArea.offset = { p_rect.position.x, p_rect.position.y };
+		info.renderArea.extent = { uint32_t(p_rect.size.x), uint32_t(p_rect.size.y) };
+		info.layerCount = 1;
+		info.viewMask = pass->view_mask;
+		info.colorAttachmentCount = pass->colors.size();
+		info.pColorAttachments = colors;
+		info.pDepthAttachment = &depth;
+		if (pass->stencil_format != VK_FORMAT_UNDEFINED) {
+			stencil = attachment(pass->stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+			info.pStencilAttachment = &stencil;
+		}
+		device_functions.CmdBeginRendering(command_buffer->vk_command_buffer, &info);
+		command_buffer->active_framebuffer = framebuffer;
+		command_buffer->active_render_pass = render_pass;
+		return;
+	}
 
 	if (framebuffer->swap_chain_acquired) {
 		// Insert a barrier to wait for the acquisition of the framebuffer before the render pass begins.
@@ -5702,7 +6030,9 @@ void RenderingDeviceDriverVulkan::command_end_render_pass(CommandBufferID p_cmd_
 	DEV_ASSERT(command_buffer->active_framebuffer != nullptr && "A framebuffer must be active.");
 	DEV_ASSERT(command_buffer->active_render_pass != nullptr && "A render pass must be active.");
 
-	if (device_functions.EndRenderPass2KHR != nullptr && fdm_capabilities.offset_supported && command_buffer->active_render_pass->uses_fragment_density_map) {
+	if (command_buffer->active_render_pass->dynamic) {
+		device_functions.CmdEndRendering(command_buffer->vk_command_buffer);
+	} else if (device_functions.EndRenderPass2KHR != nullptr && fdm_capabilities.offset_supported && command_buffer->active_render_pass->uses_fragment_density_map) {
 		LocalVector<VkOffset2D> fragment_density_offsets;
 		if (VulkanHooks::get_singleton() != nullptr) {
 			VulkanHooks::get_singleton()->get_fragment_density_offsets(fragment_density_offsets, fdm_capabilities.offset_granularity);
@@ -6318,6 +6648,21 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 	pipeline_create_info.layout = shader_info->vk_pipeline_layout;
 	pipeline_create_info.renderPass = render_pass->vk_render_pass;
 	pipeline_create_info.subpass = p_render_subpass;
+	VkPipelineRenderingCreateInfo rendering = {};
+	if (const DynamicPass *pass = render_pass->dynamic) {
+		rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+		rendering.pNext = pipeline_create_info.pNext;
+		rendering.viewMask = pass->view_mask;
+		rendering.colorAttachmentCount = pass->colors.size();
+		rendering.pColorAttachmentFormats = pass->colors.ptr();
+		rendering.depthAttachmentFormat = pass->depth_format;
+		rendering.stencilAttachmentFormat = pass->stencil_format;
+		pipeline_create_info.pNext = &rendering;
+	}
+	const bool probe = pipeline_cache_control_support && PipelineCacheProbe::active();
+	if (probe) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+	}
 
 #if RECORD_PIPELINE_STATISTICS
 	uint64_t pipeline_start_time = OS::get_singleton()->get_ticks_usec();
@@ -6328,6 +6673,16 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 	POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_LOCK
 	VkResult err = vkCreateGraphicsPipelines(vk_device, pipelines_cache.vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 	POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_UNLOCK
+
+	// Destroy any modules created temporarily by re-spirv.
+	for (VkShaderModule vk_module : respv_shader_modules) {
+		vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+	}
+
+	if (probe && err == VK_PIPELINE_COMPILE_REQUIRED) {
+		PipelineCacheProbe::require_compilation();
+		return PipelineID();
+	}
 
 	// Don't print error for VK_ERROR_UNKNOWN on Adreno 660.
 	if (unlikely(err == VK_ERROR_UNKNOWN && driver_workarounds.dont_print_on_render_pipeline_creation_failure)) {
@@ -6357,11 +6712,6 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		pipeline_statistics.file_access->flush();
 	}
 #endif
-
-	// Destroy any modules created temporarily by re-spirv.
-	for (VkShaderModule vk_module : respv_shader_modules) {
-		vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
-	}
 
 	return PipelineID(vk_pipeline);
 }

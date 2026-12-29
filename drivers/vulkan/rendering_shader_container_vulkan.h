@@ -56,8 +56,13 @@ public:
 class RenderingShaderContainerFormatVulkan : public RenderingShaderContainerFormat {
 private:
 	bool debug_info_enabled = false;
+	// Offline baking targets the portable Vulkan environment. Only a live
+	// device can select a newer environment after feature negotiation.
+	ShaderLanguageVersion language = SHADER_LANGUAGE_VULKAN_VERSION_1_1;
+	ShaderSpirvVersion spirv = SHADER_SPIRV_VERSION_1_3;
 
 public:
+	void set_device_target(uint32_t p_api_version, bool p_maintenance4);
 	virtual Ref<RenderingShaderContainer> create_container() const override;
 	virtual ShaderLanguageVersion get_shader_language_version() const override;
 	virtual ShaderSpirvVersion get_shader_spirv_version(ShaderStage p_stage) const override;

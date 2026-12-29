@@ -38,7 +38,13 @@
 #include "core/os/os.h"
 #include "core/string/string_builder.h"
 #include "core/version.h"
+#include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
+
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_GLSLANG_ENABLED
+#include "modules/glslang/shader_compile.h"
+#endif
 
 #define ENABLE_SHADER_CACHE 1
 
@@ -420,7 +426,7 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 	}
 
 	Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
-	Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
+	Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers, RD::get_singleton()->get_device_driver()->get_shader_container_format());
 	ERR_FAIL_COND(variant_stages.is_empty());
 
 	Vector<uint8_t> shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
@@ -617,7 +623,17 @@ String ShaderRD::_get_cache_file_relative_path(Version *p_version, int p_group, 
 
 String ShaderRD::_get_cache_file_path(Version *p_version, int p_group, const String &p_api_name, bool p_user_dir) {
 	const String &shader_cache_dir = p_user_dir ? shader_cache_user_dir : shader_cache_res_dir;
-	String relative_path = _get_cache_file_relative_path(p_version, p_group, p_api_name);
+	// Baked resources target the export platform. User cache entries target
+	// the actual GPU and must not cross SPIR-V environments on a GPU switch.
+	String target = p_api_name;
+	if (p_user_dir) {
+		const auto &format = RD::get_singleton()->get_device_driver()->get_shader_container_format();
+		target += "." + itos(format.get_shader_language_version());
+		for (RD::ShaderStage stage : { RD::SHADER_STAGE_COMPUTE, RD::SHADER_STAGE_FRAGMENT, RD::SHADER_STAGE_RAYGEN }) {
+			target += "." + itos(format.get_shader_spirv_version(stage));
+		}
+	}
+	String relative_path = _get_cache_file_relative_path(p_version, p_group, target);
 	return shader_cache_dir.path_join(relative_path);
 }
 
@@ -1169,7 +1185,7 @@ void ShaderRD::set_shader_cache_save_debug(bool p_enable) {
 	shader_cache_save_debug = p_enable;
 }
 
-Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers) {
+Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, const RenderingShaderContainerFormat &p_target) {
 	RD::ShaderStageSPIRVData stage;
 	Vector<RD::ShaderStageSPIRVData> stages;
 	String error;
@@ -1180,7 +1196,12 @@ Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &
 			continue;
 		}
 
-		stage.spirv = RD::get_singleton()->shader_compile_spirv_from_source(RD::ShaderStage(i), p_stage_sources[i], RD::SHADER_LANGUAGE_GLSL, &error);
+#ifdef MODULE_GLSLANG_ENABLED
+		stage.spirv = compile_glslang_shader(RD::ShaderStage(i), ShaderIncludeDB::parse_include_files(p_stage_sources[i]),
+				p_target.get_shader_language_version(), p_target.get_shader_spirv_version(RD::ShaderStage(i)), &error);
+#else
+		ERR_FAIL_V_MSG(Vector<RD::ShaderStageSPIRVData>(), "Shader language is not supported.");
+#endif
 		stage.dynamic_buffers = p_dynamic_buffers;
 		stage.shader_stage = RD::ShaderStage(i);
 		if (!stage.spirv.is_empty()) {

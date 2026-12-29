@@ -77,9 +77,11 @@ private:
 	struct Mesh {
 		struct Surface {
 			RSE::PrimitiveType primitive = RSE::PRIMITIVE_POINTS;
+			bool has_box_faces = false;
 			uint64_t format = 0;
 
 			uint32_t vertex_count = 0;
+			uint32_t geometry_version = 0;
 			RID vertex_buffer;
 			uint32_t vertex_buffer_size = 0;
 
@@ -453,6 +455,10 @@ public:
 		return surface->primitive;
 	}
 
+	_FORCE_INLINE_ bool mesh_surface_has_box_faces(void *p_surface) const {
+		return static_cast<const Mesh::Surface *>(p_surface)->has_box_faces;
+	}
+
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertex_count(void *p_surface) {
 		Mesh::Surface *surface = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return surface->vertex_count;
@@ -517,6 +523,19 @@ public:
 			r_index_count = s->lods[current_lod].index_count;
 			return current_lod + 1;
 		}
+	}
+
+	_FORCE_INLINE_ uint32_t mesh_surface_get_geometry_version(void *p_surface) const {
+		return static_cast<const Mesh::Surface *>(p_surface)->geometry_version;
+	}
+
+	_FORCE_INLINE_ RID mesh_surface_get_vertex_buffer(void *p_surface) const {
+		return static_cast<const Mesh::Surface *>(p_surface)->vertex_buffer;
+	}
+
+	_FORCE_INLINE_ RID mesh_surface_get_index_buffer(void *p_surface, uint32_t p_lod) const {
+		const Mesh::Surface *s = static_cast<const Mesh::Surface *>(p_surface);
+		return p_lod == 0 ? s->index_buffer : s->lods[p_lod - 1].index_buffer;
 	}
 
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
@@ -661,10 +680,13 @@ public:
 		return s->particles_render_index;
 	}
 
-	_FORCE_INLINE_ RD::VertexFormatID mesh_surface_get_vertex_format(void *p_surface, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated) {
-		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	_FORCE_INLINE_ RD::VertexFormatID mesh_get_vertex_format_from_layout(uint64_t p_layout, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated) {
 		uint32_t position_stride = 0;
-		return _mesh_surface_generate_vertex_format(s->format, p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated, position_stride);
+		return _mesh_surface_generate_vertex_format(p_layout, p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated, position_stride);
+	}
+
+	_FORCE_INLINE_ RD::VertexFormatID mesh_surface_get_vertex_format(void *p_surface, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated) {
+		return mesh_get_vertex_format_from_layout(mesh_surface_get_format(p_surface), p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated);
 	}
 
 	Dependency *mesh_get_dependency(RID p_mesh) const;

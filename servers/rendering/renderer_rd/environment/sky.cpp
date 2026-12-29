@@ -71,11 +71,16 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 
 	uses_time = false;
 	uses_radiance = false;
+	uses_camera_pass = false;
 	uses_half_res = false;
 	uses_quarter_res = false;
 	uses_position = false;
 	uses_light = false;
 
+	actions.render_mode_flags["disable_fog"] = &uses_camera_pass;
+	actions.usage_flag_pointers["SCREEN_UV"] = &uses_camera_pass;
+	actions.usage_flag_pointers["AT_CUBEMAP_PASS"] = &uses_camera_pass;
+	actions.usage_flag_pointers["FOG"] = &uses_camera_pass;
 	actions.render_mode_flags["use_half_res_pass"] = &uses_half_res;
 	actions.render_mode_flags["use_quarter_res_pass"] = &uses_quarter_res;
 

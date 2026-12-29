@@ -43,7 +43,11 @@
 #include "scene/resources/texture.h"
 #include "servers/rendering/rendering_server.h"
 
-#include "modules/modules_enabled.gen.h" // For texture_streaming.
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_PHASOR_ENABLED
+#include "modules/phasor/bindings/godot/phasor_standard.h"
+#include "modules/phasor/lib/shaders/height_field.glsl.gen.h"
+#endif
 
 void Material::set_next_pass(const Ref<Material> &p_pass) {
 	for (Ref<Material> pass_child = p_pass; pass_child.is_valid(); pass_child = pass_child->get_next_pass()) {
@@ -662,15 +666,55 @@ void BaseMaterial3D::_update_shader() {
 	}
 
 	MaterialKey mk = _compute_key();
-	// Group the two scalar surface maps to bound the number of Phasor shader variants.
-	// A missing map contributes its default constant without a sampler or a UV fetch.
 	const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
 	// Sprite3D and Label3D bind their atlas directly on the rendering server.
 	const bool plain_albedo = phasor && !flags[FLAG_ALBEDO_FROM_VERTEX_COLOR] && textures[TEXTURE_ALBEDO].is_null();
-	const bool plain_surface = phasor && !orm && textures[TEXTURE_METALLIC].is_null() && textures[TEXTURE_ROUGHNESS].is_null();
+	// Preserve the roughness import hint when a packed map serves several channels.
+	const bool packed_orm = orm && (!phasor || textures[TEXTURE_ORM].is_valid());
+	const bool has_metallic = !orm && (!phasor || textures[TEXTURE_METALLIC].is_valid());
+	const bool has_roughness = !orm && (!phasor || textures[TEXTURE_ROUGHNESS].is_valid());
+	const bool has_ao = features[FEATURE_AMBIENT_OCCLUSION] && (!phasor || (orm ? packed_orm : textures[TEXTURE_AMBIENT_OCCLUSION].is_valid()));
+	const bool shared_mr = phasor && has_metallic && has_roughness && textures[TEXTURE_METALLIC] == textures[TEXTURE_ROUGHNESS];
+	const bool share_ao = phasor && has_ao && !orm && !flags[FLAG_AO_ON_UV2];
+	const bool ao_roughness = share_ao && textures[TEXTURE_AMBIENT_OCCLUSION] == textures[TEXTURE_ROUGHNESS];
+	const bool ao_metallic = share_ao && !ao_roughness && textures[TEXTURE_AMBIENT_OCCLUSION] == textures[TEXTURE_METALLIC];
+	const bool plain_surface = phasor && !packed_orm && !has_metallic && !has_roughness;
 	const bool plain_emission = phasor && features[FEATURE_EMISSION] && textures[TEXTURE_EMISSION].is_null();
-	static_assert(FEATURE_MAX + 3 <= 32);
+	static_assert(FEATURE_MAX + 4 <= 32);
+#ifdef MODULE_PHASOR_ENABLED
+	if (phasor) {
+		if (!has_ao) {
+			mk.feature_mask &= ~(1u << FEATURE_AMBIENT_OCCLUSION);
+			mk.flags &= ~(1u << FLAG_AO_ON_UV2);
+		}
+		if (!has_roughness) {
+			mk.roughness_channel = TEXTURE_CHANNEL_RED;
+		}
+	}
+	const uint32_t features_key = mk.feature_mask;
+	if (phasor) {
+		mk.feature_mask |= PhasorStandard::texture_key(has_metallic, has_roughness, shared_mr, ao_roughness, ao_metallic);
+	}
+#endif
 	mk.feature_mask |= (uint32_t(plain_albedo) | (uint32_t(plain_surface) << 1) | (uint32_t(plain_emission) << 2)) << FEATURE_MAX;
+#ifdef MODULE_PHASOR_ENABLED
+	const bool scalar = plain_albedo && plain_surface && (features_key & ~PhasorStandard::FEATURES) == 0 &&
+			(mk.flags & ~(1u << FLAG_USE_TEXTURE_REPEAT)) == 0 && shading_mode == SHADING_MODE_PER_PIXEL &&
+			transparency == TRANSPARENCY_DISABLED && blend_mode == BLEND_MODE_MIX && depth_draw_mode == DEPTH_DRAW_OPAQUE_ONLY &&
+			depth_test == DEPTH_TEST_DEFAULT && billboard_mode == BILLBOARD_DISABLED && stencil_mode == STENCIL_MODE_DISABLED &&
+			!proximity_fade_enabled && distance_fade == DISTANCE_FADE_DISABLED && emission_op == EMISSION_OP_ADD &&
+			textures[TEXTURE_EMISSION].is_null() && textures[TEXTURE_RIM].is_null() && textures[TEXTURE_CLEARCOAT].is_null() &&
+			textures[TEXTURE_FLOWMAP].is_null() && textures[TEXTURE_BACKLIGHT].is_null();
+	if (scalar) {
+		if (current_key.feature_mask != PhasorStandard::KEY || element.in_list()) {
+			_material_set_param(SNAME("phasor_features"), int(features_key) | (grow_enabled ? PhasorStandard::GROW : 0));
+			_material_set_param(SNAME("phasor_specular"), int(specular_mode));
+		}
+		mk = MaterialKey();
+		mk.feature_mask = PhasorStandard::KEY;
+		mk.cull_mode = cull_mode;
+	}
+#endif
 	if (mk == current_key) {
 		return; //no update required in the end
 	}
@@ -706,6 +750,41 @@ void BaseMaterial3D::_update_shader() {
 	// From this point, it is possible that multiple threads requesting the same key will
 	// race to create the shader. The winner, which is the one found in shader_map, will be
 	// used. The losers will free their shader.
+
+	auto register_shader = [&](const String &p_code) {
+		// We must create the shader outside the shader_map_mutex to avoid potential deadlocks with
+		// other tasks in the WorkerThreadPool simultaneously creating materials, which
+		// may also hold the shared shader_map_mutex lock.
+		RID new_shader = RS::get_singleton()->shader_create_from_code(p_code);
+
+		MutexLock lock(shader_map_mutex);
+
+		ShaderData *v = shader_map.getptr(mk);
+		if (unlikely(v)) {
+			// We raced and managed to create the same key concurrently, so we'll free the shader we just created,
+			// given we know it isn't used, and use the winner.
+			RS::get_singleton()->free_rid(new_shader);
+		} else {
+			ShaderData shader_data;
+			shader_data.shader = new_shader;
+			// ShaderData will be inserted with a users count of 0, but we
+			// increment unconditionally outside this if block, whilst still under lock.
+			v = &shader_map.insert(mk, shader_data)->value;
+		}
+
+		shader_rid = v->shader;
+		v->users++;
+
+		if (_get_material().is_valid()) {
+			RS::get_singleton()->material_set_shader(_get_material(), shader_rid);
+		}
+	};
+#ifdef MODULE_PHASOR_ENABLED
+	if (scalar) {
+		register_shader(PhasorStandard::shader_code(cull_mode));
+		return;
+	}
+#endif
 
 	String texfilter_str;
 	// Force linear filtering for the heightmap texture, as the heightmap effect
@@ -1005,45 +1084,27 @@ uniform float msdf_outline_size : hint_range(0.0, 250.0, 1.0);
 	code += "uniform ivec2 albedo_texture_size;\n";
 	code += "uniform float point_size : hint_range(0.1, 128.0, 0.1);\n";
 
-	if (plain_surface) {
-		code += R"(
-uniform float roughness : hint_range(0.0, 1.0);
-uniform float specular : hint_range(0.0, 1.0, 0.01);
-uniform float metallic : hint_range(0.0, 1.0, 0.01);
-)";
-	} else if (!orm) {
-		code += vformat(R"(
-uniform float roughness : hint_range(0.0, 1.0);
-uniform sampler2D texture_metallic : hint_default_white, %s;
-uniform vec4 metallic_texture_channel;
-)",
-				texfilter_str);
-		switch (roughness_texture_channel) {
-			case TEXTURE_CHANNEL_RED: {
-				code += vformat("uniform sampler2D texture_roughness : hint_roughness_r, %s;\n", texfilter_str);
-			} break;
-			case TEXTURE_CHANNEL_GREEN: {
-				code += vformat("uniform sampler2D texture_roughness : hint_roughness_g, %s;\n", texfilter_str);
-			} break;
-			case TEXTURE_CHANNEL_BLUE: {
-				code += vformat("uniform sampler2D texture_roughness : hint_roughness_b, %s;\n", texfilter_str);
-			} break;
-			case TEXTURE_CHANNEL_ALPHA: {
-				code += vformat("uniform sampler2D texture_roughness : hint_roughness_a, %s;\n", texfilter_str);
-			} break;
-			case TEXTURE_CHANNEL_GRAYSCALE: {
-				code += vformat("uniform sampler2D texture_roughness : hint_roughness_gray, %s;\n", texfilter_str);
-			} break;
-			case TEXTURE_CHANNEL_MAX:
-				break; // Internal value, skip.
-		}
-
-		code += R"(
-uniform float specular : hint_range(0.0, 1.0, 0.01);
-uniform float metallic : hint_range(0.0, 1.0, 0.01);
-)";
-	} else {
+	if (packed_orm) {
 		code += "uniform sampler2D texture_orm : hint_roughness_g, " + texfilter_str + ";\n";
+		if (phasor) {
+			code += "uniform float specular : hint_range(0.0, 1.0, 0.01);\n";
+		}
+	} else {
+		code += "uniform float roughness : hint_range(0.0, 1.0);\n";
+		if (has_metallic) {
+			if (!shared_mr) {
+				code += "uniform sampler2D texture_metallic : hint_default_white, " + texfilter_str + ";\n";
+			}
+			code += "uniform vec4 metallic_texture_channel;\n";
+		}
+		if (has_roughness) {
+			static constexpr const char *hints[TEXTURE_CHANNEL_MAX] = { "r", "g", "b", "a", "gray" };
+			code += vformat("uniform sampler2D texture_roughness : hint_roughness_%s, %s;\n", hints[roughness_texture_channel], texfilter_str);
+		}
+		code += R"(
+uniform float specular : hint_range(0.0, 1.0, 0.01);
+uniform float metallic : hint_range(0.0, 1.0, 0.01);
+)";
 	}
 
 	if (animation_enabled) {
@@ -1117,13 +1178,14 @@ uniform sampler2D texture_flowmap : hint_anisotropy, %s;
 )",
 				texfilter_str);
 	}
-	if (features[FEATURE_AMBIENT_OCCLUSION]) {
-		code += vformat(R"(
-uniform sampler2D texture_ambient_occlusion : hint_default_white, %s;
-uniform vec4 ao_texture_channel;
-uniform float ao_light_affect : hint_range(0.0, 1.0, 0.01);
-)",
-				texfilter_str);
+	if (has_ao) {
+		if (!phasor || !packed_orm) {
+			if (!ao_roughness && !ao_metallic) {
+				code += "uniform sampler2D texture_ambient_occlusion : hint_default_white, " + texfilter_str + ";\n";
+			}
+			code += "uniform vec4 ao_texture_channel;\n";
+		}
+		code += "uniform float ao_light_affect : hint_range(0.0, 1.0, 0.01);\n";
 	}
 
 	if (features[FEATURE_DETAIL]) {
@@ -1507,6 +1569,13 @@ vec4 triplanar_texture(sampler2D p_sampler, vec3 p_weights, vec3 p_triplanar_pos
 )";
 	}
 
+	const bool height_enabled = features[FEATURE_HEIGHT_MAPPING] && !flags[FLAG_UV1_USE_TRIPLANAR];
+#ifdef MODULE_PHASOR_ENABLED
+	if (phasor && height_enabled) {
+		code += height_field_shader_glsl;
+	}
+#endif
+
 	// Generate fragment shader.
 	code += R"(
 void fragment() {)";
@@ -1517,7 +1586,7 @@ void fragment() {)";
 )";
 	}
 
-	if ((features[FEATURE_DETAIL] && detail_uv == DETAIL_UV_2) || (features[FEATURE_AMBIENT_OCCLUSION] && flags[FLAG_AO_ON_UV2]) || (features[FEATURE_EMISSION] && flags[FLAG_EMISSION_ON_UV2])) {
+	if ((features[FEATURE_DETAIL] && detail_uv == DETAIL_UV_2) || (has_ao && flags[FLAG_AO_ON_UV2]) || (features[FEATURE_EMISSION] && flags[FLAG_EMISSION_ON_UV2])) {
 		// Don't add a newline if the UV assignment above is already performed,
 		// so that UV1 and UV2 are closer to each other.
 		if (flags[FLAG_UV1_USE_TRIPLANAR]) {
@@ -1541,8 +1610,41 @@ void fragment() {)";
 		}
 	}
 
-	// Heightmapping isn't supported at the same time as triplanar mapping.
-	if (features[FEATURE_HEIGHT_MAPPING] && !flags[FLAG_UV1_USE_TRIPLANAR]) {
+#ifdef MODULE_PHASOR_ENABLED
+	if (phasor && height_enabled) {
+		const char *inverted = flags[FLAG_INVERT_HEIGHTMAP] ? "true" : "false";
+		code += R"(
+	{
+		vec3 tu = TANGENT * heightmap_flip.x;
+		vec3 tv = -BINORMAL * heightmap_flip.y;
+		vec3 eye = VIEW * mat3(tu, tv, NORMAL);
+		eye *= inversesqrt(max(dot(eye, eye), 1e-8));
+		float relief = heightmap_scale * 0.01;
+		vec2 travel = eye.xy * relief;
+)";
+		if (deep_parallax) {
+			code += vformat(R"(
+		float layers = mix(float(heightmap_max_layers), float(heightmap_min_layers), abs(eye.z));
+		float hit = phasor_height_hit(texture_heightmap, base_uv, travel, layers, %s);
+)",
+					inverted);
+		} else {
+			code += vformat("		float hit = phasor_depth(texture_heightmap, base_uv, dFdx(base_uv), dFdy(base_uv), %s);\n", inverted);
+		}
+		code += "		base_uv -= travel * hit;\n";
+		if (features[FEATURE_DETAIL] && detail_uv == DETAIL_UV_2 && !flags[FLAG_UV2_USE_TRIPLANAR]) {
+			code += "		base_uv2 -= travel * hit;\n";
+		}
+		if (shading_mode != SHADING_MODE_UNSHADED && !features[FEATURE_NORMAL_MAPPING] && !features[FEATURE_DETAIL]) {
+			code += R"(
+		vec2 slope = phasor_height_slope(base_uv, hit, relief);
+		NORMAL = normalize(NORMAL + tu * slope.x + tv * slope.y);
+)";
+		}
+		code += "	}\n";
+	}
+#endif
+	if (!phasor && height_enabled) {
 		// Binormal is negative due to mikktspace. Flipping it "unflips" it.
 		code += R"(
 	{
@@ -1681,76 +1783,40 @@ void fragment() {)";
 	}
 	code += "	ALBEDO = albedo.rgb * albedo_tex.rgb;\n";
 
-	if (plain_surface) {
-		code += R"(	METALLIC = metallic;
-	SPECULAR = specular;
-	ROUGHNESS = roughness;
-)";
-	} else if (!orm) {
-		if (flags[FLAG_UV1_USE_TRIPLANAR]) {
-			code += R"(
-	float metallic_tex = dot(triplanar_texture(texture_metallic, uv1_power_normal, uv1_triplanar_pos), metallic_texture_channel);
-)";
-		} else {
-			code += R"(
-	float metallic_tex = dot(texture(texture_metallic, base_uv), metallic_texture_channel);
-)";
+	auto sample_surface = [&](const String &p_sampler, bool p_uv2 = false) -> String {
+		if (flags[p_uv2 ? FLAG_UV2_USE_TRIPLANAR : FLAG_UV1_USE_TRIPLANAR]) {
+			return "triplanar_texture(" + p_sampler + (p_uv2 ? ", uv2_power_normal, uv2_triplanar_pos)" : ", uv1_power_normal, uv1_triplanar_pos)");
 		}
-
-		code += R"(	METALLIC = metallic_tex * metallic;
-	SPECULAR = specular;
-)";
-		switch (roughness_texture_channel) {
-			case TEXTURE_CHANNEL_RED: {
-				code += R"(
-	vec4 roughness_texture_channel = vec4(1.0, 0.0, 0.0, 0.0);
-)";
-			} break;
-			case TEXTURE_CHANNEL_GREEN: {
-				code += R"(
-	vec4 roughness_texture_channel = vec4(0.0, 1.0, 0.0, 0.0);
-)";
-			} break;
-			case TEXTURE_CHANNEL_BLUE: {
-				code += R"(
-	vec4 roughness_texture_channel = vec4(0.0, 0.0, 1.0, 0.0);
-)";
-			} break;
-			case TEXTURE_CHANNEL_ALPHA: {
-				code += R"(
-	vec4 roughness_texture_channel = vec4(0.0, 0.0, 0.0, 1.0);
-)";
-			} break;
-			case TEXTURE_CHANNEL_GRAYSCALE: {
-				code += R"(
-	vec4 roughness_texture_channel = vec4(0.333333, 0.333333, 0.333333, 0.0);
-)";
-			} break;
-			case TEXTURE_CHANNEL_MAX:
-				break; // Internal value, skip.
-		}
-
-		if (flags[FLAG_UV1_USE_TRIPLANAR]) {
-			code += "	float roughness_tex = dot(triplanar_texture(texture_roughness, uv1_power_normal, uv1_triplanar_pos), roughness_texture_channel);\n";
-		} else {
-			code += "	float roughness_tex = dot(texture(texture_roughness, base_uv), roughness_texture_channel);\n";
-		}
-		code += R"(	ROUGHNESS = roughness_tex * roughness;
+		return "texture(" + p_sampler + (p_uv2 ? ", base_uv2)" : ", base_uv)");
+	};
+	if (packed_orm) {
+		code += "	vec4 orm_tex = " + sample_surface("texture_orm") + ";\n";
+		code += R"(	ROUGHNESS = orm_tex.g;
+	METALLIC = orm_tex.b;
 )";
 	} else {
-		if (flags[FLAG_UV1_USE_TRIPLANAR]) {
-			code += R"(
-	vec4 orm_tex = triplanar_texture(texture_orm, uv1_power_normal, uv1_triplanar_pos);
-)";
+		if (has_roughness) {
+			static constexpr const char *channels[TEXTURE_CHANNEL_MAX] = { "r", "g", "b", "a", "rgb" };
+			code += "	vec4 roughness_tex = " + sample_surface("texture_roughness") + ";\n";
+			if (roughness_texture_channel == TEXTURE_CHANNEL_GRAYSCALE) {
+				code += "	ROUGHNESS = dot(roughness_tex.rgb, vec3(0.333333)) * roughness;\n";
+			} else {
+				code += vformat("	ROUGHNESS = roughness_tex.%s * roughness;\n", channels[roughness_texture_channel]);
+			}
 		} else {
-			code += R"(
-	vec4 orm_tex = texture(texture_orm, base_uv);
-)";
+			code += "	ROUGHNESS = roughness;\n";
 		}
-
-		code += R"(	ROUGHNESS = orm_tex.g;
- 	METALLIC = orm_tex.b;
-)";
+		if (has_metallic) {
+			if (!shared_mr) {
+				code += "	vec4 metallic_tex = " + sample_surface("texture_metallic") + ";\n";
+			}
+			code += vformat("	METALLIC = dot(%s, metallic_texture_channel) * metallic;\n", shared_mr ? "roughness_tex" : "metallic_tex");
+		} else {
+			code += "	METALLIC = metallic;\n";
+		}
+	}
+	if (!packed_orm || phasor) {
+		code += "	SPECULAR = specular;\n";
 	}
 
 	if (features[FEATURE_NORMAL_MAPPING]) {
@@ -1949,28 +2015,14 @@ void fragment() {)";
 )";
 	}
 
-	if (features[FEATURE_AMBIENT_OCCLUSION]) {
-		code += R"(
-	// Ambient Occlusion: Enabled
-)";
-		if (!orm) {
-			if (flags[FLAG_AO_ON_UV2]) {
-				if (flags[FLAG_UV2_USE_TRIPLANAR]) {
-					code += "	AO = dot(triplanar_texture(texture_ambient_occlusion, uv2_power_normal, uv2_triplanar_pos), ao_texture_channel);\n";
-				} else {
-					code += "	AO = dot(texture(texture_ambient_occlusion, base_uv2), ao_texture_channel);\n";
-				}
-			} else {
-				if (flags[FLAG_UV1_USE_TRIPLANAR]) {
-					code += "	AO = dot(triplanar_texture(texture_ambient_occlusion, uv1_power_normal, uv1_triplanar_pos), ao_texture_channel);\n";
-				} else {
-					code += "	AO = dot(texture(texture_ambient_occlusion, base_uv), ao_texture_channel);\n";
-				}
-			}
+	if (has_ao) {
+		if (packed_orm) {
+			code += phasor && flags[FLAG_AO_ON_UV2] ? "	AO = " + sample_surface("texture_orm", true) + ".r;\n" : "	AO = orm_tex.r;\n";
 		} else {
-			code += "	AO = orm_tex.r;\n";
+			const String ao_sample = ao_roughness ? "roughness_tex" : ao_metallic ? "metallic_tex"
+																				  : sample_surface("texture_ambient_occlusion", flags[FLAG_AO_ON_UV2]);
+			code += "	AO = dot(" + ao_sample + ", ao_texture_channel);\n";
 		}
-
 		code += "	AO_LIGHT_AFFECT = ao_light_affect;\n";
 	}
 
@@ -2114,32 +2166,7 @@ void fragment() {)";
 
 	code += "}\n";
 
-	// We must create the shader outside the shader_map_mutex to avoid potential deadlocks with
-	// other tasks in the WorkerThreadPool simultaneously creating materials, which
-	// may also hold the shared shader_map_mutex lock.
-	RID new_shader = RS::get_singleton()->shader_create_from_code(code);
-
-	MutexLock lock(shader_map_mutex);
-
-	ShaderData *v = shader_map.getptr(mk);
-	if (unlikely(v)) {
-		// We raced and managed to create the same key concurrently, so we'll free the shader we just created,
-		// given we know it isn't used, and use the winner.
-		RS::get_singleton()->free_rid(new_shader);
-	} else {
-		ShaderData shader_data;
-		shader_data.shader = new_shader;
-		// ShaderData will be inserted with a users count of 0, but we
-		// increment unconditionally outside this if block, whilst still under lock.
-		v = &shader_map.insert(mk, shader_data)->value;
-	}
-
-	shader_rid = v->shader;
-	v->users++;
-
-	if (_get_material().is_valid()) {
-		RS::get_singleton()->material_set_shader(_get_material(), shader_rid);
-	}
+	register_shader(code);
 }
 
 void BaseMaterial3D::_check_material_rid() {
@@ -4063,6 +4090,13 @@ BaseMaterial3D::BaseMaterial3D(bool p_orm) :
 	flags[FLAG_USE_TEXTURE_REPEAT] = true;
 
 	current_key.invalid_key = 1;
+#ifdef MODULE_PHASOR_ENABLED
+	// Imported materials can remain unattached until they enter the scene.
+	// Submit their final shader once the loader has applied all properties.
+	if (ResourceLoader::is_within_load() && OS::get_singleton()->get_current_rendering_method() == "phasor") {
+		_mark_initialized(callable_mp(this, &BaseMaterial3D::_queue_shader_change), callable_mp(this, &BaseMaterial3D::_update_shader));
+	}
+#endif
 }
 
 BaseMaterial3D::~BaseMaterial3D() {

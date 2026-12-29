@@ -96,15 +96,30 @@ Ref<RenderingShaderContainer> RenderingShaderContainerFormatVulkan::create_conta
 	return memnew(RenderingShaderContainerVulkan(debug_info_enabled));
 }
 
+void RenderingShaderContainerFormatVulkan::set_device_target(uint32_t p_api_version, bool p_maintenance4) {
+	if (p_api_version >= SHADER_LANGUAGE_VULKAN_VERSION_1_3 && p_maintenance4) {
+		language = p_api_version >= SHADER_LANGUAGE_VULKAN_VERSION_1_4 ? SHADER_LANGUAGE_VULKAN_VERSION_1_4 : SHADER_LANGUAGE_VULKAN_VERSION_1_3;
+		spirv = SHADER_SPIRV_VERSION_1_6;
+	} else if (p_api_version >= SHADER_LANGUAGE_VULKAN_VERSION_1_2) {
+		language = SHADER_LANGUAGE_VULKAN_VERSION_1_2;
+		spirv = SHADER_SPIRV_VERSION_1_5;
+	}
+}
+
 RenderingDeviceCommons::ShaderLanguageVersion RenderingShaderContainerFormatVulkan::get_shader_language_version() const {
-	return SHADER_LANGUAGE_VULKAN_VERSION_1_1;
+	return language;
 }
 
 RenderingDeviceCommons::ShaderSpirvVersion RenderingShaderContainerFormatVulkan::get_shader_spirv_version(ShaderStage p_stage) const {
+	// glslang emits OpDemoteToHelperInvocation for every discard at 1.6.
+	// Keep a terminating kill in coverage shaders and use 1.6 for compute.
+	if (p_stage == SHADER_STAGE_FRAGMENT) {
+		return MIN(spirv, SHADER_SPIRV_VERSION_1_5);
+	}
 	if (p_stage >= SHADER_STAGE_RAYGEN && p_stage <= SHADER_STAGE_INTERSECTION) {
-		return SHADER_SPIRV_VERSION_1_4;
+		return MAX(spirv, SHADER_SPIRV_VERSION_1_4);
 	} else {
-		return SHADER_SPIRV_VERSION_1_3;
+		return spirv;
 	}
 }
 
