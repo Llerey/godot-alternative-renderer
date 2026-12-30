@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/io/dir_access.h"
 #include "core/os/os.h"
 #include "servers/display/display_server.h"
@@ -41,14 +42,16 @@
 
 static HashMap<String, RendererCompositorRD::SceneFactory> scene_factories;
 
-void RendererCompositorRD::register_scene_renderer(const String &p_method, SceneFactory p_factory) {
+void RendererCompositorRD::register_scene_renderer(const RenderingMethodInfo &p_info, SceneFactory p_factory) {
 	ERR_FAIL_NULL(p_factory);
-	ERR_FAIL_COND(scene_factories.has(p_method));
-	scene_factories.insert(p_method, p_factory);
+	if (RenderingMethodInfo::register_method(p_info)) {
+		scene_factories.insert(p_info.name, p_factory);
+	}
 }
 
 void RendererCompositorRD::unregister_scene_renderer(const String &p_method) {
 	scene_factories.erase(p_method);
+	RenderingMethodInfo::unregister_method(p_method);
 }
 
 void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount) {

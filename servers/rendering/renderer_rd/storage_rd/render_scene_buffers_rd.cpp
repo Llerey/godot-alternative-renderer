@@ -511,8 +511,8 @@ void RenderSceneBuffersRD::clear_context(const StringName &p_context) {
 }
 
 // Allocate shared buffers
-void RenderSceneBuffersRD::allocate_blur_textures() {
-	if (has_texture(RB_SCOPE_BUFFERS, RB_TEX_BLUR_0)) {
+void RenderSceneBuffersRD::allocate_blur_textures(bool p_half_only) {
+	if (has_texture(RB_SCOPE_BUFFERS, p_half_only ? RB_TEX_BLUR_1 : RB_TEX_BLUR_0)) {
 		// already allocated...
 		return;
 	}
@@ -532,8 +532,11 @@ void RenderSceneBuffersRD::allocate_blur_textures() {
 		usage_bits += RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
 	}
 
+	create_texture(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, get_base_data_format(), usage_bits, RD::TEXTURE_SAMPLES_1, (blur_size / 2).maxi(1), view_count, MAX(1u, mipmaps_required - 1));
+	if (p_half_only) {
+		return;
+	}
 	create_texture(RB_SCOPE_BUFFERS, RB_TEX_BLUR_0, get_base_data_format(), usage_bits, RD::TEXTURE_SAMPLES_1, blur_size, view_count, mipmaps_required);
-	create_texture(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, get_base_data_format(), usage_bits, RD::TEXTURE_SAMPLES_1, Size2i(blur_size.x >> 1, blur_size.y >> 1), view_count, mipmaps_required - 1);
 
 	// TODO redo this:
 	if (!can_be_storage) {

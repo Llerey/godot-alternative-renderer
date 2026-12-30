@@ -173,6 +173,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool pipeline_cache_control_support = false;
 	bool loaded_pipeline_cache = false;
 	bool packed_unsigned_dot = false;
+	bool zero_initialize_workgroup_memory = false;
+	bool subpass_merge_feedback = false;
 	bool maintenance4_support = false;
 	bool synchronization2_support = false;
 	bool dynamic_rendering_support = false;
@@ -226,10 +228,19 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 public:
 	Error initialize(uint32_t p_device_index, uint32_t p_frame_count) override final;
 	bool has_accelerated_packed_unsigned_dot() const { return packed_unsigned_dot; }
+	bool has_zero_initialize_workgroup_memory() const { return zero_initialize_workgroup_memory; }
 	bool has_pipeline_cache_control() const { return pipeline_cache_control_support; }
 	bool has_loaded_pipeline_cache() const { return loaded_pipeline_cache; }
-	uint32_t fixed_full_subgroup_size() const {
-		return subgroup_capabilities.compute_full_subgroups && subgroup_capabilities.min_size == subgroup_capabilities.max_size ? subgroup_capabilities.size : 0;
+	// The local X size must be divisible by every width in the range.
+	void get_full_compute_subgroup_range(uint32_t &r_min, uint32_t &r_max) const {
+		if (shader_container_format.get_shader_spirv_version(SHADER_STAGE_COMPUTE) >= SHADER_SPIRV_VERSION_1_6) {
+			r_min = subgroup_capabilities.min_size;
+			r_max = subgroup_capabilities.max_size;
+		} else {
+			// We set REQUIRE_FULL_SUBGROUPS for aligned workgroups and
+			// never set ALLOW_VARYING_SUBGROUP_SIZE on these pipelines.
+			r_min = r_max = subgroup_capabilities.compute_full_subgroups ? subgroup_capabilities.size : 0;
+		}
 	}
 
 private:

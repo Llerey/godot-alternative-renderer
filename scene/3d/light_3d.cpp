@@ -219,8 +219,7 @@ Light3D::BakeMode Light3D::get_bake_mode() const {
 }
 
 void Light3D::set_projector(const Ref<Texture2D> &p_texture) {
-	projector = p_texture;
-	RID tex_id = projector.is_valid() ? projector->get_rid() : RID();
+	const RID tex_id = p_texture.is_valid() ? p_texture->get_rid() : RID();
 
 #ifdef DEBUG_ENABLED
 	if (p_texture.is_valid() &&
@@ -235,7 +234,9 @@ void Light3D::set_projector(const Ref<Texture2D> &p_texture) {
 	}
 #endif
 
+	// Keep the previous texture alive until the renderer detaches it from the decal atlas.
 	RS::get_singleton()->light_set_projector(light, tex_id);
+	projector = p_texture;
 	update_configuration_warnings();
 }
 

@@ -1,13 +1,17 @@
 
-vec3 oct_to_vec3(vec2 e) {
+vec3 oct_to_unnormalized_vec3(vec2 e) {
 	vec3 v = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));
 	float t = max(-v.z, 0.0);
 	v.xy += t * -sign(v.xy);
-	return normalize(v);
+	return v;
+}
+
+vec3 oct_to_vec3(vec2 e) {
+	return normalize(oct_to_unnormalized_vec3(e));
 }
 
 // border_size: 1.0 - padding_in_uv_space * 2.0.
-vec3 oct_to_vec3_with_border(vec2 uv, float border_size) {
+vec3 oct_to_unnormalized_vec3_with_border(vec2 uv, float border_size) {
 	// Convert into [-1,1] space and add border which extends beyond [-1,1].
 	uv = (uv - 0.5) * (2.0 / border_size);
 	// Calculate octahedral mirroring for values outside of [-1,1].
@@ -15,7 +19,11 @@ vec3 oct_to_vec3_with_border(vec2 uv, float border_size) {
 	vec2 mask = step(vec2(1.0), abs(uv));
 	uv = 2.0 * clamp(uv, -1.0, 1.0) - uv;
 	uv = mix(uv, -uv, mask.yx);
-	return oct_to_vec3(uv);
+	return oct_to_unnormalized_vec3(uv);
+}
+
+vec3 oct_to_vec3_with_border(vec2 uv, float border_size) {
+	return normalize(oct_to_unnormalized_vec3_with_border(uv, border_size));
 }
 
 vec2 oct_wrap(vec2 v) {

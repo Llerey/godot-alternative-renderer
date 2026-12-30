@@ -121,6 +121,8 @@ private:
 		bool uses_time = false;
 		bool uses_radiance = false;
 		bool uses_camera_pass = false;
+		bool disables_fog = false;
+		bool uses_debanding = false;
 		bool uses_position = false;
 		bool uses_half_res = false;
 		bool uses_quarter_res = false;
@@ -174,6 +176,7 @@ public:
 		SkyDirectionalLightData *last_frame_directional_lights = nullptr;
 		uint32_t max_directional_lights;
 		uint32_t last_frame_directional_light_count;
+		uint64_t directional_light_version = 0;
 		RID directional_light_buffer;
 		RID uniform_set;
 		RID uniform_buffer;
@@ -246,7 +249,13 @@ public:
 	struct SkyMaterialData : public RendererRD::MaterialStorage::MaterialData {
 		SkyShaderData *shader_data = nullptr;
 		RID uniform_set;
-		bool uniform_set_updated;
+		LocalVector<TextureSource> texture_sources;
+		// Replacing a shader can reuse the previous material's allocation.
+		static inline uint64_t last_version = 0;
+		uint64_t version = 0;
+		uint64_t global_buffer_version = 0;
+
+		uint64_t get_version();
 
 		virtual void set_render_priority(int p_priority) {}
 		virtual void set_next_pass(RID p_pass) {}
@@ -290,9 +299,11 @@ public:
 
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material_data = nullptr;
+		uint64_t prev_material_version = 0;
+		uint64_t prev_directional_light_version = 0;
 		Vector3 prev_position;
 		Basis prev_orientation;
-		float prev_time;
+		float prev_time = 0.0f;
 		float prev_fog_aerial_perspective = 0.0;
 		Color prev_fog_light_color;
 		float prev_fog_sun_scatter = 0.0;
@@ -340,7 +351,7 @@ public:
 	~SkyRD();
 
 	void setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_size);
-	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
+	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0, bool p_filter_radiance = true);
 	void update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 

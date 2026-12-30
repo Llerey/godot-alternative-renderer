@@ -453,7 +453,27 @@ void RendererSceneRenderRD::_render_buffers_copy_depth_texture(const RenderDataR
 	RD::get_singleton()->draw_command_end_label();
 }
 
-void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const RenderDataRD *p_render_data, bool p_use_msaa, bool p_dof_applied) {
+RID RendererSceneRenderRD::_render_buffers_compute_glow(const RenderDataRD *p_render_data, int p_max_glow_index, RID p_luminance, float p_auto_exposure_scale) {
+	const Ref<RenderSceneBuffersRD> &rb = p_render_data->render_buffers;
+	rb->allocate_blur_textures();
+	const int max_glow_index = MIN(p_max_glow_index, int(rb->get_texture_format(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1).mipmaps) - 1);
+	for (uint32_t l = 0; l < rb->get_view_count(); l++) {
+		Size2i vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, 0);
+		RID source = rb->get_internal_texture(l);
+		RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 0);
+		copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), p_luminance, p_auto_exposure_scale);
+
+		for (int i = 1; i < (max_glow_index + 1); i++) {
+			source = dest;
+			vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, i);
+			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, i);
+			copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment));
+		}
+	}
+	return rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1);
+}
+
+void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const RenderDataRD *p_render_data, bool p_use_msaa, bool p_dof_applied, const RendererRD::ToneMapper::MotionBlur &p_motion) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
 	ERR_FAIL_NULL(p_render_data);
@@ -578,51 +598,33 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		RD::get_singleton()->draw_command_end_label();
 	}
 
+	RID computed_glow;
 	if (can_use_effects && p_render_data->environment.is_valid() && environment_get_glow_enabled(p_render_data->environment)) {
 		RENDER_TIMESTAMP("Glow");
-
-		rb->allocate_blur_textures();
-
-		int mipmaps = int(rb->get_texture_format(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1).mipmaps);
 		Vector<float> glow_levels = environment_get_glow_levels(p_render_data->environment);
-		bool use_debanding = rb->get_use_debanding() && !texture_storage->render_target_is_using_hdr(render_target);
-
 		int max_glow_index = -1;
-		int min_glow_level = RSE::MAX_GLOW_LEVELS;
+		// Compute bands are read individually by gather_glow() in tonemap.glsl.
+		const float threshold = can_use_storage ? 0.0001f : 0.01f;
 		for (int i = 0; i < RSE::MAX_GLOW_LEVELS; i++) {
-			if (glow_levels[i] > 0.01) {
-				max_glow_index = MAX(max_glow_index, i);
-				min_glow_level = MIN(min_glow_level, i);
+			if (glow_levels[i] > threshold) {
+				max_glow_index = i;
 			}
 		}
 
-		max_glow_index = MIN(max_glow_index, mipmaps - 1);
-
-		float luminance_multiplier = rb->get_luminance_multiplier();
 		if (can_use_storage) {
-			// For Phasor, filter directly at quarter resolution if the material
-			// does not consume the half-resolution band.
-			const int first_mip = max_glow_index >= 1 && glow_levels[0] == 0.0f && OS::get_singleton()->get_current_rendering_method() == "phasor" ? 1 : 0;
 			RD::get_singleton()->draw_command_begin_label("Gaussian Glow");
 			RID luminance_texture;
 			if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
-				luminance_texture = luminance->get_current_luminance_buffer(rb); // this will return and empty RID if we don't have an auto exposure buffer
+				luminance_texture = luminance->get_current_luminance_buffer(rb);
 			}
-			for (uint32_t l = 0; l < rb->get_view_count(); l++) {
-				Size2i vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, first_mip);
-				RID source = rb->get_internal_texture(l);
-				RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, first_mip);
-				copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), luminance_texture, auto_exposure_scale);
-
-				for (int i = first_mip + 1; i < (max_glow_index + 1); i++) {
-					source = dest;
-					vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, i);
-					dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, i);
-					copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment));
-				}
-			}
+			computed_glow = _render_buffers_compute_glow(p_render_data, max_glow_index, luminance_texture, auto_exposure_scale);
 			RD::get_singleton()->draw_command_end_label();
 		} else {
+			rb->allocate_blur_textures();
+			const int mipmaps = int(rb->get_texture_format(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1).mipmaps);
+			max_glow_index = MIN(max_glow_index, mipmaps - 1);
+			const float luminance_multiplier = rb->get_luminance_multiplier();
+			const bool use_debanding = rb->get_use_debanding() && !texture_storage->render_target_is_using_hdr(render_target);
 			// For the mobile renderer we blur down and up the mip chain. Which works out to (2*level-1) passes. This
 			// allows us to gather our levels at low resolutions and ultimately save a lot of texture read bandwidth.
 			// The tradeoff is that we need to use single-pass blur to minimize the number of render passes.
@@ -681,6 +683,12 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		RD::get_singleton()->draw_command_begin_label("Tonemap");
 
 		RendererRD::ToneMapper::TonemapSettings tonemap;
+		tonemap.motion = p_motion;
+		tonemap.compositor = p_render_data->compositor;
+		if (tonemap.compositor.is_valid()) {
+			// A post-transparent callback may have changed this frame's parameters.
+			tone_mapper->prepare_local_effects(tonemap.compositor);
+		}
 
 		bool using_hdr = texture_storage->render_target_is_using_hdr(render_target);
 
@@ -700,16 +708,15 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				tonemap.glow_levels[i] = environment_get_glow_levels(p_render_data->environment)[i];
 			}
 
-			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, 0);
-			tonemap.glow_texture_size.x = msize.width;
-			tonemap.glow_texture_size.y = msize.height;
-			tonemap.glow_use_bicubic_upscale = glow_bicubic_upscale;
-
 			if (can_use_storage) {
-				tonemap.glow_texture = rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1);
+				const RD::TextureFormat format = RD::get_singleton()->texture_get_format(computed_glow);
+				tonemap.glow_texture = computed_glow;
+				tonemap.glow_texture_size = Size2i(format.width, format.height);
 			} else {
 				tonemap.glow_texture = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_0, 0, 2, rb->get_view_count());
+				tonemap.glow_texture_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, 0);
 			}
+			tonemap.glow_use_bicubic_upscale = glow_bicubic_upscale;
 
 			if (environment_get_glow_map(p_render_data->environment).is_valid()) {
 				tonemap.glow_map_strength = environment_get_glow_map_strength(p_render_data->environment);
@@ -921,6 +928,7 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_switch_to_next_pass();
 
 	RendererRD::ToneMapper::TonemapSettings tonemap;
+	tonemap.compositor = p_render_data->compositor;
 
 	bool using_hdr = texture_storage->render_target_is_using_hdr(rb->get_render_target());
 

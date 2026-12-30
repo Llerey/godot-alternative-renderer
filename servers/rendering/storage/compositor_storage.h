@@ -34,17 +34,37 @@
 #include "servers/rendering/rendering_server_enums.h"
 
 class RendererCompositorStorage {
+public:
+	struct LocalEffects {
+		struct Data {
+			virtual ~Data() = default;
+		};
+		Data *data = nullptr;
+		uint64_t last_check = 0;
+		uint64_t revision = 0;
+		bool has_callbacks = false;
+		Vector<String> bodies;
+		LocalVector<float> parameters;
+	};
+
 private:
 	static RendererCompositorStorage *singleton;
 	int num_compositor_effects_with_motion_vectors = 0;
+	uint64_t local_revision = 1;
 
 	// Compositor effect
 	struct CompositorEffect {
 		bool is_enabled = true;
-		RSE::CompositorEffectCallbackType callback_type;
+		RSE::CompositorEffectCallbackType callback_type = RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT;
 		Callable callback;
+		String code;
+		Vector4 parameters;
 
 		BitField<RSE::CompositorEffectFlags> flags = {};
+
+		bool is_local() const { return !code.is_empty(); }
+		bool has_callback() const { return !is_local() && !callback.is_null(); }
+		bool uses_motion_vectors() const { return is_enabled && has_callback() && flags.has_flag(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_MOTION_VECTORS); }
 	};
 
 	mutable RID_Owner<CompositorEffect, true> compositor_effects_owner;
@@ -53,6 +73,7 @@ private:
 	struct Compositor {
 		// Compositor effects
 		Vector<RID> compositor_effects;
+		LocalEffects local;
 	};
 
 	mutable RID_Owner<Compositor, true> compositor_owner;
@@ -75,6 +96,7 @@ public:
 
 	void compositor_effect_set_enabled(RID p_effect, bool p_enabled);
 	bool compositor_effect_get_enabled(RID p_effect) const;
+	void compositor_effect_set_local(RID p_effect, const String &p_code, const Vector4 &p_parameters);
 
 	void compositor_effect_set_callback(RID p_effect, RSE::CompositorEffectCallbackType p_callback_type, const Callable &p_callback);
 	RSE::CompositorEffectCallbackType compositor_effect_get_callback_type(RID p_effect) const;
@@ -87,6 +109,8 @@ public:
 	RID compositor_allocate();
 	void compositor_initialize(RID p_rid);
 	void compositor_free(RID p_rid);
+	LocalEffects *compositor_get_local_effects(RID p_compositor) const;
+	void clear_local_effect_data();
 
 	bool is_compositor(RID p_compositor) const {
 		return compositor_owner.owns(p_compositor);

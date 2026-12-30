@@ -36,6 +36,8 @@ void main() {
 #define ViewIndex gl_ViewIndex
 #endif //USE_MULTIVIEW
 
+#GLOBALS
+
 layout(location = 0) in vec2 uv_interp;
 
 #ifdef USE_MULTIVIEW
@@ -763,6 +765,8 @@ void main() {
 		}
 	}
 #endif
+
+#CODE : LOCAL_EFFECTS
 
 	// Tonemap to lower dynamic range.
 

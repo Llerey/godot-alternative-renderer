@@ -32,6 +32,7 @@
 
 STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
+#include "core/config/rendering_method_info.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -546,12 +547,13 @@ PackedStringArray GeometryInstance3D::get_configuration_warnings() const {
 		warnings.push_back(RTR("The GeometryInstance3D is configured to fade out smoothly over distance, but the fade transition distance is set to 0.\nTo resolve this, increase Visibility Range End Margin above 0."));
 	}
 
-	if (!Math::is_zero_approx(transparency) && OS::get_singleton()->get_current_rendering_method() != "forward_plus" && OS::get_singleton()->get_current_rendering_method() != "phasor") {
-		warnings.push_back(RTR("GeometryInstance3D transparency is only available when using Forward+ or Phasor."));
+	const bool supports_transparency = RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::INSTANCE_TRANSPARENCY);
+	if (!Math::is_zero_approx(transparency) && !supports_transparency) {
+		warnings.push_back(RTR("The current rendering method does not support GeometryInstance3D transparency."));
 	}
 
-	if ((visibility_range_fade_mode == VISIBILITY_RANGE_FADE_SELF || visibility_range_fade_mode == VISIBILITY_RANGE_FADE_DEPENDENCIES) && OS::get_singleton()->get_current_rendering_method() != "forward_plus" && OS::get_singleton()->get_current_rendering_method() != "phasor") {
-		warnings.push_back(RTR("GeometryInstance3D visibility range transparency fade is only available when using Forward+ or Phasor."));
+	if ((visibility_range_fade_mode == VISIBILITY_RANGE_FADE_SELF || visibility_range_fade_mode == VISIBILITY_RANGE_FADE_DEPENDENCIES) && !supports_transparency) {
+		warnings.push_back(RTR("The current rendering method does not support GeometryInstance3D visibility range transparency fade."));
 	}
 
 	return warnings;

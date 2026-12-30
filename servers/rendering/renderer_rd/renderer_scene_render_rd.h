@@ -112,7 +112,8 @@ protected:
 	void _render_buffers_copy_screen_texture(const RenderDataRD *p_render_data);
 	void _render_buffers_ensure_depth_texture(const RenderDataRD *p_render_data);
 	void _render_buffers_copy_depth_texture(const RenderDataRD *p_render_data, bool p_use_msaa = false);
-	void _render_buffers_post_process_and_tonemap(const RenderDataRD *p_render_data, bool p_use_msaa = false, bool p_dof_applied = false);
+	virtual RID _render_buffers_compute_glow(const RenderDataRD *p_render_data, int p_max_glow_index, RID p_luminance, float p_auto_exposure_scale);
+	void _render_buffers_post_process_and_tonemap(const RenderDataRD *p_render_data, bool p_use_msaa = false, bool p_dof_applied = false, const RendererRD::ToneMapper::MotionBlur &p_motion = {});
 	void _post_process_subpass(RID p_source_texture, RID p_framebuffer, const RenderDataRD *p_render_data);
 	void _disable_clear_request(const RenderDataRD *p_render_data);
 

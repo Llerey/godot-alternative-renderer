@@ -33,6 +33,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/storage/compositor_storage.h"
 
 /* Compositor Effect */
 
@@ -40,6 +41,14 @@ void CompositorEffect::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &CompositorEffect::set_enabled);
 	ClassDB::bind_method(D_METHOD("get_enabled"), &CompositorEffect::get_enabled);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
+
+	ClassDB::bind_method(D_METHOD("set_local_shader", "shader"), &CompositorEffect::set_local_shader);
+	ClassDB::bind_method(D_METHOD("get_local_shader"), &CompositorEffect::get_local_shader);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "local_shader", PROPERTY_HINT_MULTILINE_TEXT), "set_local_shader", "get_local_shader");
+
+	ClassDB::bind_method(D_METHOD("set_local_parameters", "parameters"), &CompositorEffect::set_local_parameters);
+	ClassDB::bind_method(D_METHOD("get_local_parameters"), &CompositorEffect::get_local_parameters);
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR4, "local_parameters"), "set_local_parameters", "get_local_parameters");
 
 	ClassDB::bind_method(D_METHOD("set_effect_callback_type", "effect_callback_type"), &CompositorEffect::set_effect_callback_type);
 	ClassDB::bind_method(D_METHOD("get_effect_callback_type"), &CompositorEffect::get_effect_callback_type);
@@ -76,6 +85,17 @@ void CompositorEffect::_bind_methods() {
 }
 
 void CompositorEffect::_validate_property(PropertyInfo &p_property) const {
+	// Keep callback settings serialized when a local shader is active.
+	if (!local_shader.is_empty()) {
+		if (p_property.name == "effect_callback_type" || p_property.name == "access_resolved_color" || p_property.name == "access_resolved_depth" ||
+				p_property.name == "needs_motion_vectors" || p_property.name == "needs_normal_roughness" || p_property.name == "needs_separate_specular") {
+			p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+		}
+		return;
+	}
+	if (p_property.name == "local_parameters") {
+		p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+	}
 	if (p_property.name == "access_resolved_color") {
 		if (effect_callback_type == EFFECT_CALLBACK_TYPE_POST_TRANSPARENT) {
 			p_property.usage = PROPERTY_USAGE_NONE;
@@ -108,14 +128,57 @@ bool CompositorEffect::get_enabled() const {
 	return enabled;
 }
 
+static void _set_compositor_local_shader(RID p_effect, const String &p_shader, const Vector4 &p_parameters) {
+	RendererCompositorStorage *storage = RendererCompositorStorage::get_singleton();
+	if (storage && storage->is_compositor_effect(p_effect)) {
+		storage->compositor_effect_set_local(p_effect, p_shader, p_parameters);
+	}
+}
+
+void CompositorEffect::_update_local_shader() {
+	if (rid.is_valid()) {
+		// Queue values since the effect may be released before the command runs.
+		RS::get_singleton()->call_on_render_thread(callable_mp_static(&_set_compositor_local_shader).bind(rid, local_shader, local_parameters));
+	}
+}
+
+void CompositorEffect::set_local_shader(const String &p_shader) {
+	if (local_shader == p_shader) {
+		return;
+	}
+	const bool mode_changed = local_shader.is_empty() != p_shader.is_empty();
+	local_shader = p_shader;
+	_update_local_shader();
+	if (mode_changed) {
+		notify_property_list_changed();
+	}
+	emit_changed();
+}
+
+void CompositorEffect::set_local_parameters(const Vector4 &p_parameters) {
+	ERR_FAIL_COND(!p_parameters.is_finite());
+	if (local_parameters == p_parameters) {
+		return;
+	}
+	local_parameters = p_parameters;
+	if (!local_shader.is_empty()) {
+		_update_local_shader();
+	}
+	emit_changed();
+}
+
 void CompositorEffect::set_effect_callback_type(EffectCallbackType p_callback_type) {
 	effect_callback_type = p_callback_type;
 	notify_property_list_changed();
+	_update_callback();
+}
 
+void CompositorEffect::_update_callback() {
 	if (rid.is_valid()) {
 		RenderingServer *rs = RenderingServer::get_singleton();
 		ERR_FAIL_NULL(rs);
-		rs->compositor_effect_set_callback(rid, RSE::CompositorEffectCallbackType(effect_callback_type), callable_mp(this, &CompositorEffect::_call_render_callback));
+		const Callable callback = GDVIRTUAL_IS_OVERRIDDEN(_render_callback) ? callable_mp(this, &CompositorEffect::_call_render_callback) : Callable();
+		rs->compositor_effect_set_callback(rid, RSE::CompositorEffectCallbackType(effect_callback_type), callback);
 	}
 }
 
@@ -192,7 +255,7 @@ CompositorEffect::CompositorEffect() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs != nullptr) {
 		rid = rs->compositor_effect_create();
-		rs->compositor_effect_set_callback(rid, RSE::CompositorEffectCallbackType(effect_callback_type), callable_mp(this, &CompositorEffect::_call_render_callback));
+		connect(CoreStringName(script_changed), callable_mp(this, &CompositorEffect::_update_callback));
 	}
 }
 
@@ -241,6 +304,11 @@ void Compositor::set_compositor_effects(const TypedArray<CompositorEffect> &p_co
 
 		// But we only add a rid for valid Refs
 		if (compositor_effect.is_valid()) {
+			// Script.new() installs its instance after the native constructor,
+			// without an intervening script_changed signal.
+			if (compositor_effect->get_script_instance() || GDVIRTUAL_IS_OVERRIDDEN_PTR(compositor_effect.ptr(), _render_callback)) {
+				compositor_effect->_update_callback();
+			}
 			RID rid = compositor_effect->get_rid();
 			effect_rids.push_back(rid);
 		}

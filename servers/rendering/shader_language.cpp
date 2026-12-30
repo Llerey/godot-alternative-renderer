@@ -31,6 +31,7 @@
 #include "shader_language.h"
 
 #include "core/config/engine.h"
+#include "core/config/rendering_method_info.h"
 #include "core/os/os.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_set.h"
@@ -10285,8 +10286,8 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 									--texture_uniforms;
 									--texture_binding;
 									const String method = OS::get_singleton()->get_current_rendering_method();
-									if (method != "forward_plus" && method != "phasor") {
-										_set_error(RTR("'hint_normal_roughness_texture' requires the Forward+ or Phasor renderer."));
+									if (!RenderingMethodInfo::supports(method, RenderingMethodInfo::NORMAL_ROUGHNESS_TEXTURE)) {
+										_set_error(RTR("The current rendering method does not support 'hint_normal_roughness_texture'."));
 										return ERR_PARSE_ERROR;
 									}
 									if (shader_type_identifier != StringName() && String(shader_type_identifier) != "spatial") {

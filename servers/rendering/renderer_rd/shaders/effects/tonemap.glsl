@@ -36,6 +36,8 @@ void main() {
 #define ViewIndex gl_ViewIndex
 #endif //USE_MULTIVIEW
 
+#GLOBALS
+
 layout(location = 0) in vec2 uv_interp;
 
 #ifdef USE_MULTIVIEW
@@ -62,6 +64,7 @@ layout(set = 3, binding = 0) uniform sampler3D source_color_correction;
 #define FLAG_USE_FXAA (1 << 4)
 #define FLAG_USE_8_BIT_DEBANDING (1 << 5)
 #define FLAG_CONVERT_TO_SRGB (1 << 6)
+#define FLAG_MOTION_BLUR (1 << 7)
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -84,6 +87,7 @@ layout(push_constant, std430) uniform Params {
 	float luminance_multiplier;
 
 	vec4 tonemapper_params;
+	uvec4 motion;
 }
 params;
 
@@ -302,7 +306,7 @@ float h1(float a) {
 #ifdef USE_MULTIVIEW
 vec4 texture2D_bicubic(sampler2DArray tex, vec2 uv, int p_lod) {
 	float lod = float(p_lod);
-	vec2 tex_size = vec2(params.glow_texture_size >> p_lod);
+	vec2 tex_size = vec2(max(params.glow_texture_size >> p_lod, uvec2(1)));
 	vec2 pixel_size = vec2(1.0f) / tex_size;
 
 	uv = uv * tex_size + vec2(0.5f);
@@ -331,7 +335,7 @@ vec4 texture2D_bicubic(sampler2DArray tex, vec2 uv, int p_lod) {
 
 vec4 texture2D_bicubic(sampler2D tex, vec2 uv, int p_lod) {
 	float lod = float(p_lod);
-	vec2 tex_size = vec2(params.glow_texture_size >> p_lod);
+	vec2 tex_size = vec2(max(params.glow_texture_size >> p_lod, uvec2(1)));
 	vec2 pixel_size = vec2(1.0f) / tex_size;
 
 	uv = uv * tex_size + vec2(0.5f);
@@ -875,6 +879,27 @@ void main() {
 		color.rgb = do_fxaa(color.rgb, exposure, uv_interp);
 	}
 
+#ifndef USE_MULTIVIEW
+	// One screen-space flow, two bilinear taps. Bound the footprint so the
+	// taps overlap even during fast pans. Keep coverage at the center sample.
+	if (bool(params.flags & FLAG_MOTION_BLUR)) {
+		vec2 lo = unpackHalf2x16(params.motion.z);
+		vec2 hi = unpackHalf2x16(params.motion.w);
+		vec2 edge = min(uv_interp - lo, hi - uv_interp) / params.pixel_size;
+		if (min(edge.x, edge.y) > 0.0) {
+			vec2 radial = unpackHalf2x16(params.motion.y);
+			vec2 pos = (uv_interp - 0.5) / params.pixel_size;
+			vec2 flow = unpackHalf2x16(params.motion.x) + radial.x * pos + radial.y * vec2(-pos.y, pos.x);
+			vec2 delta = flow * min(0.2, 1.5 / max(max(abs(flow.x), abs(flow.y)), 0.001)) * params.pixel_size;
+			vec4 a = textureLod(source_color, uv_interp - delta, 0.0);
+			vec4 b = textureLod(source_color, uv_interp + delta, 0.0);
+			float weight = 0.3 * clamp(min(edge.x, edge.y) * 0.25, 0.0, 1.0);
+			vec2 weights = weight * (1.0 - abs(clamp(vec2(a.a, b.a), 0.0, 1.0) - clamp(color.a, 0.0, 1.0)));
+			color.rgb = color.rgb * (1.0 - weights.x - weights.y) + (a.rgb * weights.x + b.rgb * weights.y) * (exposure * params.luminance_multiplier);
+		}
+	}
+#endif
+
 	if (bool(params.flags & FLAG_USE_GLOW) && params.glow_mode != GLOW_MODE_SOFTLIGHT) {
 		vec3 glow = gather_glow(source_glow, uv_interp) * params.glow_intensity;
 		if (params.glow_map_strength > 0.001) {
@@ -887,6 +912,8 @@ void main() {
 			color.rgb = apply_glow(color.rgb, glow, params.white);
 		}
 	}
+
+#CODE : LOCAL_EFFECTS
 
 	// Tonemap to lower dynamic range.
 

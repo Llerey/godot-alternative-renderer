@@ -35,9 +35,10 @@
 
 class RendererEnvironmentStorage {
 public:
-	struct PhasorSky {
+	struct PhasorSettings {
 		float diffuse_spread = 1.0f;
 		float reflection_blur = 0.0f;
+		bool motion_blur = false;
 	};
 
 	union TonemapParameters {
@@ -76,7 +77,7 @@ private:
 		RID sky;
 		float sky_custom_fov = 0.0;
 		Basis sky_orientation;
-		PhasorSky phasor_sky;
+		PhasorSettings phasor_settings;
 		Color bg_color;
 		float bg_energy_multiplier = 1.0;
 		float bg_intensity = 1.0; // Measured in nits or candela/m^2. Default to 1.0 so this doesn't impact rendering when Physical Light Units disabled.
@@ -209,8 +210,8 @@ public:
 	void environment_set_sky(RID p_env, RID p_sky);
 	void environment_set_sky_custom_fov(RID p_env, float p_scale);
 	void environment_set_sky_orientation(RID p_env, const Basis &p_orientation);
-	void environment_set_phasor_sky(RID p_env, const PhasorSky &p_settings);
-	PhasorSky environment_get_phasor_sky(RID p_env) const;
+	void environment_set_phasor_settings(RID p_env, const PhasorSettings &p_settings);
+	PhasorSettings environment_get_phasor_settings(RID p_env) const;
 	void environment_set_bg_color(RID p_env, const Color &p_color);
 	void environment_set_bg_energy(RID p_env, float p_multiplier, float p_exposure_value);
 	void environment_set_canvas_max_layer(RID p_env, int p_max_layer);

@@ -38,6 +38,9 @@ namespace RendererRD {
 
 class ToneMapper {
 private:
+	struct LocalProgram;
+	static LocalProgram *_get_local_program(RID p_compositor);
+
 	bool using_mobile_version = false;
 	enum TonemapMode {
 		TONEMAP_MODE_NORMAL,
@@ -75,6 +78,7 @@ private:
 		TONEMAP_FLAG_USE_FXAA = (1 << 4),
 		TONEMAP_FLAG_USE_8_BIT_DEBANDING = (1 << 5),
 		TONEMAP_FLAG_CONVERT_TO_SRGB = (1 << 6),
+		TONEMAP_FLAG_MOTION_BLUR = (1 << 7),
 	};
 
 	enum FlagsMobile {
@@ -122,6 +126,7 @@ private:
 		float luminance_multiplier; //  4 - 96
 
 		float tonemapper_params[4]; //  16 - 112
+		uint32_t motion[4]; // 16 - 128
 	};
 
 	struct TonemapPushConstantMobile {
@@ -163,7 +168,15 @@ public:
 	ToneMapper(bool p_use_mobile_version);
 	~ToneMapper();
 
+	struct MotionBlur {
+		Vector2 travel; // Translation in pixels.
+		Vector2 radial; // Dilatation and rotation per pixel from the image center.
+		Rect2 region;
+	};
+
 	struct TonemapSettings {
+		MotionBlur motion;
+		RID compositor;
 		bool use_glow = false;
 		RSE::EnvironmentGlowBlendMode glow_mode = RSE::ENV_GLOW_BLEND_MODE_SCREEN;
 		float glow_intensity = 0.3;
@@ -210,9 +223,13 @@ public:
 	};
 
 	void enable_subpasses();
+	void prepare_local_effects(RID p_compositor);
 	void tonemapper(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings);
 	void tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings);
 	void tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_source_color, RD::FramebufferFormatID p_dst_format_id, const TonemapSettings &p_settings);
+
+private:
+	void _draw_mobile(RD::DrawListID p_draw_list, RID p_source_color, RD::FramebufferFormatID p_dst_format_id, const TonemapSettings &p_settings, LocalProgram *p_local, bool p_subpass);
 };
 
 } // namespace RendererRD

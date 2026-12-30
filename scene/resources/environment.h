@@ -97,9 +97,10 @@ private:
 	Ref<Sky> bg_sky;
 	float bg_sky_custom_fov = 0.0;
 	Vector3 bg_sky_rotation;
+	bool phasor_motion_blur_enabled = false;
 	float phasor_sky_diffuse_spread = 1.0f;
 	float phasor_sky_reflection_blur = 0.0f;
-	void _update_phasor_sky();
+	void _update_phasor_settings();
 	Color bg_color;
 	int bg_canvas_max_layer = 0;
 	int bg_camera_feed_id = 1;
@@ -248,6 +249,8 @@ public:
 	void set_sky_rotation(const Vector3 &p_rotation);
 	Vector3 get_sky_rotation() const;
 
+	void set_phasor_motion_blur_enabled(bool p_enabled);
+	bool is_phasor_motion_blur_enabled() const;
 	void set_phasor_sky_diffuse_spread(float p_spread);
 	float get_phasor_sky_diffuse_spread() const;
 	void set_phasor_sky_reflection_blur(float p_blur);

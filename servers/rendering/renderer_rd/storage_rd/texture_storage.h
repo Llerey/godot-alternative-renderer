@@ -182,6 +182,7 @@ private:
 		RenderTarget *render_target = nullptr;
 		bool is_render_target;
 		bool is_proxy;
+		uint32_t upload_version = 0;
 
 		Ref<Image> image_cache_2d;
 		String path;
@@ -210,6 +211,8 @@ private:
 	// Textures can be created from threads, so this RID_Owner is thread safe.
 	mutable RID_Owner<Texture, true> texture_owner;
 	Texture *get_texture(RID p_rid) { return texture_owner.get_or_null(p_rid); }
+	Texture *_get_texture_base(Texture *p_texture) const;
+	void _mark_texture_2d_changed(Texture *p_texture);
 
 	struct TextureToRDFormat {
 		RD::DataFormat format;
@@ -298,7 +301,8 @@ private:
 			int panorama_to_dp_users;
 			int users;
 			Rect2 uv_rect;
-			bool drawn = false;
+			RID source;
+			uint32_t upload_version = 0;
 		};
 
 		struct SortItem {
@@ -647,6 +651,7 @@ public:
 	virtual void texture_rd_initialize(RID p_texture, const RID &p_rd_texture, const RSE::TextureLayeredType p_layer_type = RSE::TEXTURE_LAYERED_2D_ARRAY) override;
 
 	virtual RID texture_get_rd_texture(RID p_texture, bool p_srgb = false) const override;
+	RID texture_get_rd_texture(RID p_texture, bool p_srgb, uint32_t *r_upload_version) const;
 	virtual uint64_t texture_get_native_handle(RID p_texture, bool p_srgb = false) const override;
 
 	//internal usage
@@ -739,7 +744,6 @@ public:
 	virtual void decal_set_normal_fade(RID p_decal, float p_fade) override;
 
 	void decal_atlas_mark_dirty_on_texture(RID p_texture);
-	void decal_atlas_mark_draw_on_texture(RID p_texture);
 	void decal_atlas_remove_texture(RID p_texture);
 	void decal_atlas_redraw_textures();
 

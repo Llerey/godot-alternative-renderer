@@ -33,6 +33,7 @@
 #include "servers/rendering/rendering_server_default.h"
 
 #ifdef DEBUG_ENABLED
+#include "core/config/rendering_method_info.h"
 #include "core/os/os.h"
 #endif
 
@@ -88,17 +89,17 @@ void RendererEnvironmentStorage::environment_set_sky_orientation(RID p_env, cons
 	env->sky_orientation = p_orientation;
 }
 
-void RendererEnvironmentStorage::environment_set_phasor_sky(RID p_env, const PhasorSky &p_settings) {
+void RendererEnvironmentStorage::environment_set_phasor_settings(RID p_env, const PhasorSettings &p_settings) {
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
-	env->phasor_sky = p_settings;
+	env->phasor_settings = p_settings;
 	RenderingServerDefault::redraw_request();
 }
 
-RendererEnvironmentStorage::PhasorSky RendererEnvironmentStorage::environment_get_phasor_sky(RID p_env) const {
+RendererEnvironmentStorage::PhasorSettings RendererEnvironmentStorage::environment_get_phasor_settings(RID p_env) const {
 	const Environment *env = environment_owner.get_or_null(p_env);
-	ERR_FAIL_NULL_V(env, PhasorSky());
-	return env->phasor_sky;
+	ERR_FAIL_NULL_V(env, PhasorSettings());
+	return env->phasor_settings;
 }
 
 void RendererEnvironmentStorage::environment_set_bg_color(RID p_env, const Color &p_color) {
@@ -470,7 +471,7 @@ void RendererEnvironmentStorage::environment_set_volumetric_fog(RID p_env, bool 
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
 	const String method = OS::get_singleton()->get_current_rendering_method();
-	if (p_enable && method != "forward_plus" && method != "phasor") {
+	if (p_enable && !RenderingMethodInfo::supports(method, RenderingMethodInfo::FOG_VOLUMES)) {
 		WARN_PRINT_ONCE_ED("Volumetric fog is unavailable with the current renderer.");
 	}
 #endif
@@ -665,8 +666,8 @@ void RendererEnvironmentStorage::environment_set_ssr(RID p_env, bool p_enable, i
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("Screen-space reflections (SSR) are only available when using the Forward+ renderer.");
+	if (p_enable && !RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::SSR)) {
+		WARN_PRINT_ONCE_ED("Screen-space reflections (SSR) are unavailable with the current renderer.");
 	}
 #endif
 	env->ssr_enabled = p_enable;
@@ -787,8 +788,8 @@ void RendererEnvironmentStorage::environment_set_ssil(RID p_env, bool p_enable, 
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("Screen-space indirect lighting (SSIL) is only available when using the Forward+ renderer.");
+	if (p_enable && !RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::SSIL)) {
+		WARN_PRINT_ONCE_ED("Screen-space indirect lighting (SSIL) is unavailable with the current renderer.");
 	}
 #endif
 	env->ssil_enabled = p_enable;
@@ -834,8 +835,8 @@ void RendererEnvironmentStorage::environment_set_sdfgi(RID p_env, bool p_enable,
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("SDFGI is only available when using the Forward+ renderer.");
+	if (p_enable && !RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::SDFGI)) {
+		WARN_PRINT_ONCE_ED("SDFGI is unavailable with the current renderer.");
 	}
 #endif
 	env->sdfgi_enabled = p_enable;

@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/math/transform_interpolator.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
@@ -1052,8 +1053,8 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 	ERR_FAIL_NULL(viewport);
 	const String rendering_method = OS::get_singleton()->get_current_rendering_method();
 	if (rendering_method != "forward_plus") {
-		if (rendering_method != "phasor" && p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
-			WARN_PRINT_ONCE_ED("FSR1 3D scaling is only available when using Forward+ or Phasor.");
+		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR && !RenderingMethodInfo::supports(rendering_method, RenderingMethodInfo::FSR1)) {
+			WARN_PRINT_ONCE_ED("The current rendering method does not support FSR1 3D scaling.");
 			return;
 		}
 		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2) {

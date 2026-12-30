@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
 #include "core/debugger/engine_debugger.h"
@@ -146,7 +147,7 @@
 #include "main/steam_tracker.h"
 #endif
 
-#include "modules/modules_enabled.gen.h" // For gdscript, mono, phasor.
+#include "modules/modules_enabled.gen.h" // For gdscript, mono.
 
 #if defined(MODULE_MONO_ENABLED) && defined(TOOLS_ENABLED)
 #include "modules/mono/editor/bindings_generator.h"
@@ -685,7 +686,7 @@ void Main::print_help(const char *p_binary) {
 	OS::get_singleton()->print("\n");
 }
 
-static String _register_rendering_method() {
+static PackedStringArray _register_rendering_method() {
 	PackedStringArray methods;
 #if defined(RD_ENABLED) && defined(FORWARD_RD_ENABLED)
 	methods.push_back("forward_plus");
@@ -696,16 +697,16 @@ static String _register_rendering_method() {
 #ifdef GLES3_ENABLED
 	methods.push_back("gl_compatibility");
 #endif
-#ifdef MODULE_PHASOR_ENABLED
-	methods.push_back("phasor");
-#endif
+	for (const KeyValue<String, RenderingMethodInfo> &method : RenderingMethodInfo::get_custom_methods()) {
+		methods.push_back(method.key);
+	}
 	if (methods.is_empty()) {
 		methods.push_back("dummy");
 	}
 
 	const String hints = String(",").join(methods);
 	GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::STRING, "rendering/renderer/rendering_method", PROPERTY_HINT_ENUM, hints), methods[0]);
-	return hints;
+	return methods;
 }
 
 #ifndef TESTS_ENABLED
@@ -735,7 +736,6 @@ Error Main::test_setup() {
 	globals = memnew(ProjectSettings);
 
 	register_core_settings(); // Here globals are present.
-	(void)_register_rendering_method();
 
 	translation_server = memnew(TranslationServer);
 	tsman = memnew(TextServerManager);
@@ -763,6 +763,7 @@ Error Main::test_setup() {
 	// From `Main::setup2()`.
 	register_early_core_singletons();
 	initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+	(void)_register_rendering_method();
 	register_core_extensions();
 
 	register_core_singletons();
@@ -1126,7 +1127,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	OS::RenderingSource rendering_driver_source = OS::RenderingSource::RENDERING_SOURCE_DEFAULT;
 	OS::RenderingSource rendering_method_source = OS::RenderingSource::RENDERING_SOURCE_DEFAULT;
 	String default_renderer_mobile = "";
-	String renderer_hints = "";
+	PackedStringArray rendering_methods;
 
 	packed_data = PackedData::get_singleton();
 	if (!packed_data) {
@@ -2518,7 +2519,11 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		GLOBAL_DEF_RST_NOVAL(PropertyInfo(Variant::ARRAY, "rendering/gl_compatibility/force_angle_on_devices", PROPERTY_HINT_ARRAY_TYPE, vformat("%s/%s:%s", Variant::DICTIONARY, PROPERTY_HINT_NONE, String())), force_angle_list);
 	}
 
-	renderer_hints = _register_rendering_method();
+	rendering_methods = _register_rendering_method();
+	// The headless renderer is selectable from the command line on every build.
+	if (!rendering_methods.has("dummy")) {
+		rendering_methods.push_back("dummy");
+	}
 #if defined(RD_ENABLED) && defined(MOBILE_RD_ENABLED)
 	default_renderer_mobile = "mobile";
 #elif defined(GLES3_ENABLED)
@@ -2533,31 +2538,10 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	}
 #endif
 
-	if (!rendering_method.is_empty()) {
-		if (rendering_method != "forward_plus" &&
-				rendering_method != "mobile" &&
-#ifdef MODULE_PHASOR_ENABLED
-				rendering_method != "phasor" &&
-#endif
-				rendering_method != "gl_compatibility" &&
-				rendering_method != "dummy") {
-			OS::get_singleton()->print("Unknown rendering method '%s', aborting.\nValid options are ",
-					rendering_method.utf8().get_data());
-
-			Vector<String> rendering_method_hints = renderer_hints.split(",");
-			rendering_method_hints.push_back("dummy");
-			for (int i = 0; i < rendering_method_hints.size(); i++) {
-				if (i == rendering_method_hints.size() - 1) {
-					OS::get_singleton()->print(" and ");
-				} else if (i != 0) {
-					OS::get_singleton()->print(", ");
-				}
-				OS::get_singleton()->print("'%s'", rendering_method_hints[i].utf8().get_data());
-			}
-
-			OS::get_singleton()->print(".\n");
-			goto error;
-		}
+	if (!rendering_method.is_empty() && !rendering_methods.has(rendering_method)) {
+		OS::get_singleton()->printerr("Unknown rendering method '%s', aborting.\nValid options are '%s'.\n",
+				rendering_method.utf8().get_data(), String("', '").join(rendering_methods).utf8().get_data());
+		goto error;
 	}
 
 	if (!rendering_driver.is_empty()) {
@@ -2619,10 +2603,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		}
 
 		// Now validate whether the selected driver matches with the renderer.
-		bool valid_combination = false;
 		Vector<String> available_drivers;
 #ifdef RD_ENABLED
-		if (rendering_method == "forward_plus" || rendering_method == "mobile" || rendering_method == "phasor") {
+		if (rendering_method == "forward_plus" || rendering_method == "mobile" || RenderingMethodInfo::find(rendering_method)) {
 #ifdef VULKAN_ENABLED
 			available_drivers.push_back("vulkan");
 #endif
@@ -2650,22 +2633,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			goto error;
 		}
 
-		for (int i = 0; i < available_drivers.size(); i++) {
-			if (rendering_driver == available_drivers[i]) {
-				valid_combination = true;
-				break;
-			}
-		}
-
-		if (!valid_combination) {
-			OS::get_singleton()->print("Invalid renderer/driver combination '%s' and '%s', aborting. %s only supports the following drivers ", rendering_method.utf8().get_data(), rendering_driver.utf8().get_data(), rendering_method.utf8().get_data());
-
-			for (int d = 0; d < available_drivers.size(); d++) {
-				OS::get_singleton()->print("'%s', ", available_drivers[d].utf8().get_data());
-			}
-
-			OS::get_singleton()->print(".\n");
-
+		if (!available_drivers.has(rendering_driver)) {
+			OS::get_singleton()->printerr("Invalid renderer/driver combination '%s' and '%s', aborting.\nSupported drivers are '%s'.\n",
+					rendering_method.utf8().get_data(), rendering_driver.utf8().get_data(), String("', '").join(available_drivers).utf8().get_data());
 			goto error;
 		}
 	}
@@ -2683,12 +2653,10 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		rendering_method_source = OS::RenderingSource::RENDERING_SOURCE_PROJECT_SETTING;
 	}
 
-#ifndef MODULE_PHASOR_ENABLED
-	if (rendering_method == "phasor") {
-		OS::get_singleton()->printerr("This build does not include the Phasor module.\n");
+	if (!rendering_methods.has(rendering_method)) {
+		OS::get_singleton()->printerr("Rendering method '%s' is unavailable in this build.\n", rendering_method.utf8().get_data());
 		goto error;
 	}
-#endif
 
 	if (rendering_driver.is_empty()) {
 		if (rendering_method == "dummy") {

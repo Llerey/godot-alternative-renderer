@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/error/error_macros.h"
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
@@ -46,7 +47,6 @@
 #include "modules/modules_enabled.gen.h"
 #ifdef MODULE_PHASOR_ENABLED
 #include "modules/phasor/bindings/godot/phasor_standard.h"
-#include "modules/phasor/lib/shaders/height_field.glsl.gen.h"
 #endif
 
 void Material::set_next_pass(const Ref<Material> &p_pass) {
@@ -717,6 +717,11 @@ void BaseMaterial3D::_update_shader() {
 #endif
 	if (mk == current_key) {
 		return; //no update required in the end
+	}
+	if (phasor) {
+		// Only the generator knows when a textured material forwards the
+		// scalar roughness unchanged. Keep that fact out of the GPU uniforms.
+		_material_set_param(SNAME("phasor/constant_roughness"), !packed_orm && !has_roughness);
 	}
 
 	{
@@ -1572,7 +1577,7 @@ vec4 triplanar_texture(sampler2D p_sampler, vec3 p_weights, vec3 p_triplanar_pos
 	const bool height_enabled = features[FEATURE_HEIGHT_MAPPING] && !flags[FLAG_UV1_USE_TRIPLANAR];
 #ifdef MODULE_PHASOR_ENABLED
 	if (phasor && height_enabled) {
-		code += height_field_shader_glsl;
+		PhasorStandard::append_height_functions(code);
 	}
 #endif
 
@@ -1612,36 +1617,7 @@ void fragment() {)";
 
 #ifdef MODULE_PHASOR_ENABLED
 	if (phasor && height_enabled) {
-		const char *inverted = flags[FLAG_INVERT_HEIGHTMAP] ? "true" : "false";
-		code += R"(
-	{
-		vec3 tu = TANGENT * heightmap_flip.x;
-		vec3 tv = -BINORMAL * heightmap_flip.y;
-		vec3 eye = VIEW * mat3(tu, tv, NORMAL);
-		eye *= inversesqrt(max(dot(eye, eye), 1e-8));
-		float relief = heightmap_scale * 0.01;
-		vec2 travel = eye.xy * relief;
-)";
-		if (deep_parallax) {
-			code += vformat(R"(
-		float layers = mix(float(heightmap_max_layers), float(heightmap_min_layers), abs(eye.z));
-		float hit = phasor_height_hit(texture_heightmap, base_uv, travel, layers, %s);
-)",
-					inverted);
-		} else {
-			code += vformat("		float hit = phasor_depth(texture_heightmap, base_uv, dFdx(base_uv), dFdy(base_uv), %s);\n", inverted);
-		}
-		code += "		base_uv -= travel * hit;\n";
-		if (features[FEATURE_DETAIL] && detail_uv == DETAIL_UV_2 && !flags[FLAG_UV2_USE_TRIPLANAR]) {
-			code += "		base_uv2 -= travel * hit;\n";
-		}
-		if (shading_mode != SHADING_MODE_UNSHADED && !features[FEATURE_NORMAL_MAPPING] && !features[FEATURE_DETAIL]) {
-			code += R"(
-		vec2 slope = phasor_height_slope(base_uv, hit, relief);
-		NORMAL = normalize(NORMAL + tu * slope.x + tv * slope.y);
-)";
-		}
-		code += "	}\n";
+		PhasorStandard::append_height_fragment(code, *this);
 	}
 #endif
 	if (!phasor && height_enabled) {
@@ -4090,13 +4066,11 @@ BaseMaterial3D::BaseMaterial3D(bool p_orm) :
 	flags[FLAG_USE_TEXTURE_REPEAT] = true;
 
 	current_key.invalid_key = 1;
-#ifdef MODULE_PHASOR_ENABLED
 	// Imported materials can remain unattached until they enter the scene.
 	// Submit their final shader once the loader has applied all properties.
-	if (ResourceLoader::is_within_load() && OS::get_singleton()->get_current_rendering_method() == "phasor") {
+	if (ResourceLoader::is_within_load() && RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::PRELOAD_MATERIAL_SHADERS)) {
 		_mark_initialized(callable_mp(this, &BaseMaterial3D::_queue_shader_change), callable_mp(this, &BaseMaterial3D::_update_shader));
 	}
-#endif
 }
 
 BaseMaterial3D::~BaseMaterial3D() {

@@ -52,6 +52,8 @@ public:
 private:
 	RID rid;
 	bool enabled = true;
+	String local_shader;
+	Vector4 local_parameters;
 	EffectCallbackType effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT;
 
 	bool access_resolved_color = false;
@@ -59,6 +61,10 @@ private:
 	bool needs_motion_vectors = false;
 	bool needs_normal_roughness = false;
 	bool needs_separate_specular = false;
+
+	friend class Compositor;
+	void _update_callback();
+	void _update_local_shader();
 
 protected:
 	static void _bind_methods();
@@ -73,6 +79,11 @@ public:
 
 	void set_enabled(bool p_enabled);
 	bool get_enabled() const;
+
+	void set_local_shader(const String &p_shader);
+	String get_local_shader() const { return local_shader; }
+	void set_local_parameters(const Vector4 &p_parameters);
+	Vector4 get_local_parameters() const { return local_parameters; }
 
 	void set_effect_callback_type(EffectCallbackType p_callback_type);
 	EffectCallbackType get_effect_callback_type() const;

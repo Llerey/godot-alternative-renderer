@@ -145,10 +145,10 @@ public:
 		return ret; \
 	}
 
-#define FUNCRIDTEX1(m_type, m_type1) \
+#define FUNCRIDTEX1(m_type, m_type1, m_async) \
 	virtual RID m_type##_create(m_type1 p1) override { \
 		RID ret = RSG::texture_storage->texture_allocate(); \
-		if (Thread::get_caller_id() == server_thread || RSG::rasterizer->can_create_resources_async()) { \
+		if (Thread::get_caller_id() == server_thread || (m_async && RSG::rasterizer->can_create_resources_async())) { \
 			RSG::texture_storage->m_type##_initialize(ret, p1); \
 		} else { \
 			command_queue.push(RSG::texture_storage, &RendererTextureStorage::m_type##_initialize, ret, p1); \
@@ -212,11 +212,13 @@ public:
 	}
 
 	//these go pass-through, as they can be called from any thread
-	FUNCRIDTEX1(texture_2d, const Ref<Image> &)
+	FUNCRIDTEX1(texture_2d, const Ref<Image> &, true)
 	FUNCRIDTEX2(texture_2d_layered, const Vector<Ref<Image>> &, RSE::TextureLayeredType)
 	FUNCRIDTEX6(texture_3d, Image::Format, int, int, int, bool, const Vector<Ref<Image>> &)
 	FUNCRIDTEX3(texture_external, int, int, uint64_t)
-	FUNCRIDTEX1(texture_proxy, RID)
+	// A proxy reads a live texture and links into its list of views. Serialize
+	// that operation with uploads, replacement and deletion of the base.
+	FUNCRIDTEX1(texture_proxy, RID, false)
 	FUNCRIDTEX5(texture_drawable, int, int, RSE::TextureDrawableFormat, const Color &, bool)
 
 	// Called directly, not through the command queue.
@@ -234,7 +236,7 @@ public:
 
 	//these also go pass-through
 	FUNCRIDTEX0(texture_2d_placeholder)
-	FUNCRIDTEX1(texture_2d_layered_placeholder, RSE::TextureLayeredType)
+	FUNCRIDTEX1(texture_2d_layered_placeholder, RSE::TextureLayeredType, true)
 	FUNCRIDTEX0(texture_3d_placeholder)
 
 	FUNC1RC(Ref<Image>, texture_2d_get, RID)

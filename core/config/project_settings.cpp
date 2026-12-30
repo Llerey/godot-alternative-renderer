@@ -30,6 +30,7 @@
 
 #include "project_settings.h"
 
+#include "core/config/rendering_method_info.h"
 #include "core/input/input_map.h"
 #include "core/io/compression.h"
 #include "core/io/config_file.h"
@@ -112,9 +113,9 @@ const PackedStringArray ProjectSettings::_get_supported_features() {
 #ifdef GLES3_ENABLED
 	features.append("GL Compatibility");
 #endif
-#ifdef MODULE_PHASOR_ENABLED
-	features.append("Phasor");
-#endif
+	for (const KeyValue<String, RenderingMethodInfo> &method : RenderingMethodInfo::get_custom_methods()) {
+		features.append(method.value.display_name);
+	}
 	return features;
 }
 
@@ -1241,10 +1242,14 @@ Error ProjectSettings::save_custom(const String &p_path, const CustomMap &p_cust
 	}
 	// Check the rendering API.
 	const String rendering_api = has_setting("rendering/renderer/rendering_method") ? (String)get_setting("rendering/renderer/rendering_method") : String();
-	if (rendering_api != "phasor") {
-		project_features.erase("Phasor");
+	String renderer_feature = rendering_api;
+	for (const KeyValue<String, RenderingMethodInfo> &method : RenderingMethodInfo::get_custom_methods()) {
+		if (method.key == rendering_api) {
+			renderer_feature = method.value.display_name;
+		} else {
+			project_features.erase(method.value.display_name);
+		}
 	}
-	const String renderer_feature = rendering_api == "phasor" ? String("Phasor") : rendering_api;
 	if (!renderer_feature.is_empty() && !project_features.has(renderer_feature)) {
 		project_features.append(renderer_feature);
 	}

@@ -23922,8 +23922,17 @@ msgstr ""
 msgid "'hint_screen_texture' is not supported in '%s' shaders."
 msgstr "Функция 'hint_screen_texture' не поддерживается в шейдерах '%s'."
 
-msgid "'hint_normal_roughness_texture' requires the Forward+ or Phasor renderer."
-msgstr "Для «hint_normal_roughness_texture» нужен рендерер Forward+ или Phasor."
+msgid "The current rendering method does not support 'hint_normal_roughness_texture'."
+msgstr "Текущий метод рендеринга не поддерживает «hint_normal_roughness_texture»."
+
+msgid "The current rendering method does not support Fog Volumes."
+msgstr "Текущий метод рендеринга не поддерживает объёмы тумана."
+
+msgid "The current rendering method does not support GeometryInstance3D transparency."
+msgstr "Текущий метод рендеринга не поддерживает прозрачность GeometryInstance3D."
+
+msgid "The current rendering method does not support GeometryInstance3D visibility range transparency fade."
+msgstr "Текущий метод рендеринга не поддерживает плавное изменение прозрачности GeometryInstance3D на границах диапазона видимости."
 
 msgid "'hint_normal_roughness_texture' is not supported in '%s' shaders."
 msgstr "«hint_normal_roughness_texture» не поддерживается в шейдерах «%s»."

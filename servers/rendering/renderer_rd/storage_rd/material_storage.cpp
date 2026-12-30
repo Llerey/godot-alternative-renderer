@@ -744,6 +744,29 @@ bool MaterialStorage::ShaderData::blend_mode_uses_blend_alpha(BlendMode p_mode) 
 ///////////////////////////////////////////////////////////////////////////
 // MaterialStorage::MaterialData
 
+bool MaterialStorage::MaterialData::global_uniforms_changed(const ShaderData &p_shader, uint64_t &r_version) const {
+	if (!global_buffer_E) {
+		return false;
+	}
+
+	// Buffer writes bypass material updates. Only inspect dependencies after a write.
+	const GlobalShaderUniforms &globals = MaterialStorage::get_singleton()->global_shader_uniforms;
+	if (r_version == globals.buffer_version) {
+		return false;
+	}
+	const uint64_t previous = r_version;
+	r_version = globals.buffer_version;
+	for (const KeyValue<StringName, ShaderLanguage::ShaderNode::Uniform> &E : p_shader.uniforms) {
+		if (E.value.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_GLOBAL && !E.value.is_texture()) {
+			const GlobalShaderUniforms::Variable *variable = globals.variables.getptr(E.key);
+			if (variable && variable->buffer_version > previous) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void MaterialStorage::MaterialData::update_uniform_buffer(const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color) {
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	bool uses_global_buffer = false;
@@ -878,7 +901,7 @@ MaterialStorage::MaterialData::~MaterialData() {
 	}
 }
 
-void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Variant> &p_parameters, const HashMap<StringName, HashMap<int, RID>> &p_default_textures, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, RID *p_textures, bool p_use_linear_color, bool p_3d_material) {
+void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Variant> &p_parameters, const HashMap<StringName, HashMap<int, RID>> &p_default_textures, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, RID *p_textures, bool p_use_linear_color, bool p_3d_material, LocalVector<TextureSource> *r_sources) {
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 
 #ifdef TOOLS_ENABLED
@@ -997,6 +1020,9 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 				RID rd_texture;
 
 				if (tex) {
+					if (r_sources) {
+						r_sources->push_back({ textures[j] });
+					}
 					rd_texture = (srgb && tex->rd_texture_srgb.is_valid()) ? tex->rd_texture_srgb : tex->rd_texture;
 					if (tex->streaming_state.is_valid()) {
 						material_feedback_textures.push_back(tex->streaming_state);
@@ -1178,8 +1204,12 @@ void MaterialStorage::MaterialData::free_parameters_uniform_set(RID p_uniform_se
 	}
 }
 
-bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, const HashMap<StringName, HashMap<int, RID>> &p_default_texture_params, uint32_t p_ubo_size, RID &uniform_set, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color, bool p_3d_material) {
+bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, const HashMap<StringName, HashMap<int, RID>> &p_default_texture_params, uint32_t p_ubo_size, RID &uniform_set, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color, bool p_3d_material, LocalVector<TextureSource> *r_sources) {
 	if ((uint32_t)ubo_data[p_use_linear_color].size() != p_ubo_size) {
+		// A shader edit can remove its last uniform. Detach the set before
+		// freeing the buffer, even when the device already invalidated the set.
+		free_parameters_uniform_set(uniform_set);
+		uniform_set = RID();
 		p_uniform_dirty = true;
 		if (uniform_buffer[p_use_linear_color].is_valid()) {
 			RD::get_singleton()->free_rid(uniform_buffer[p_use_linear_color]);
@@ -1190,13 +1220,6 @@ bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<
 		if (ubo_data[p_use_linear_color].size()) {
 			uniform_buffer[p_use_linear_color] = RD::get_singleton()->uniform_buffer_create(ubo_data[p_use_linear_color].size());
 			memset(ubo_data[p_use_linear_color].ptrw(), 0, ubo_data[p_use_linear_color].size()); //clear
-		}
-
-		//clear previous uniform set
-		if (uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(uniform_set)) {
-			RD::get_singleton()->uniform_set_set_invalidation_callback(uniform_set, nullptr, nullptr);
-			RD::get_singleton()->free_rid(uniform_set);
-			uniform_set = RID();
 		}
 	}
 
@@ -1214,18 +1237,17 @@ bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<
 	if ((uint32_t)texture_cache.size() != tex_uniform_count || p_textures_dirty) {
 		texture_cache.resize(tex_uniform_count);
 		render_target_cache.clear();
+		if (r_sources) {
+			r_sources->clear();
+		}
 		p_textures_dirty = true;
 
-		//clear previous uniform set
-		if (uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(uniform_set)) {
-			RD::get_singleton()->uniform_set_set_invalidation_callback(uniform_set, nullptr, nullptr);
-			RD::get_singleton()->free_rid(uniform_set);
-			uniform_set = RID();
-		}
+		free_parameters_uniform_set(uniform_set);
+		uniform_set = RID();
 	}
 
 	if (p_textures_dirty && tex_uniform_count) {
-		update_textures(p_parameters, p_default_texture_params, p_texture_uniforms, texture_cache.ptrw(), p_use_linear_color, p_3d_material);
+		update_textures(p_parameters, p_default_texture_params, p_texture_uniforms, texture_cache.ptrw(), p_use_linear_color, p_3d_material, r_sources);
 	}
 
 	if (p_ubo_size == 0 && (p_texture_uniforms.is_empty())) {
@@ -1899,6 +1921,7 @@ void MaterialStorage::global_shader_parameter_set(const StringName &p_name, cons
 	if (gv.override.get_type() == Variant::NIL) {
 		if (gv.buffer_index >= 0) {
 			//buffer
+			gv.buffer_version = ++global_shader_uniforms.buffer_version;
 			_global_shader_uniform_store_in_buffer(gv.buffer_index, gv.type, gv.value);
 			_global_shader_uniform_mark_buffer_dirty(gv.buffer_index, gv.buffer_elements);
 		} else {
@@ -1926,6 +1949,7 @@ void MaterialStorage::global_shader_parameter_set_override(const StringName &p_n
 
 	if (gv.buffer_index >= 0) {
 		//buffer
+		gv.buffer_version = ++global_shader_uniforms.buffer_version;
 		if (gv.override.get_type() == Variant::NIL) {
 			_global_shader_uniform_store_in_buffer(gv.buffer_index, gv.type, gv.value);
 		} else {

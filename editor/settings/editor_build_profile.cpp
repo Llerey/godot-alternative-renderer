@@ -31,6 +31,7 @@
 #include "editor_build_profile.h"
 
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/io/json.h"
 #include "core/io/resource_importer.h"
 #include "core/io/resource_loader.h"
@@ -688,10 +689,16 @@ EditorBuildProfile::EditorBuildProfile() {
 	build_option_settings.insert(BUILD_OPTION_X11, settings_x11);
 
 	HashMap<String, LocalVector<Variant>> settings_rd = {
-		{ "rendering/renderer/rendering_method", { "forward_plus", "mobile", "phasor" } },
-		{ "rendering/renderer/rendering_method.mobile", { "forward_plus", "mobile", "phasor" } },
+		{ "rendering/renderer/rendering_method", { "forward_plus", "mobile" } },
+		{ "rendering/renderer/rendering_method.mobile", { "forward_plus", "mobile" } },
 		{ "rendering/renderer/rendering_method.web", { "forward_plus", "mobile" } },
 	};
+	for (const KeyValue<String, RenderingMethodInfo> &method : RenderingMethodInfo::get_custom_methods()) {
+		settings_rd["rendering/renderer/rendering_method"].push_back(method.key);
+		if (method.value.supports_mobile) {
+			settings_rd["rendering/renderer/rendering_method.mobile"].push_back(method.key);
+		}
+	}
 	build_option_settings.insert(BUILD_OPTION_RENDERING_DEVICE, settings_rd);
 
 	HashMap<String, LocalVector<Variant>> settings_vulkan = {

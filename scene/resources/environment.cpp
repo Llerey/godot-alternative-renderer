@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -90,20 +91,29 @@ Vector3 Environment::get_sky_rotation() const {
 	return bg_sky_rotation;
 }
 
-static void _set_phasor_sky(RID p_environment, float p_spread, float p_blur) {
-	RendererEnvironmentStorage::get_singleton()->environment_set_phasor_sky(p_environment, { p_spread, p_blur });
+static void _set_phasor_settings(RID p_environment, float p_spread, float p_blur, bool p_motion_blur) {
+	RendererEnvironmentStorage::get_singleton()->environment_set_phasor_settings(p_environment, { p_spread, p_blur, p_motion_blur });
 }
 
-void Environment::_update_phasor_sky() {
+void Environment::_update_phasor_settings() {
 	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
 		// Queue values with the RID so the render thread never reads a mutable Resource.
-		RS::get_singleton()->call_on_render_thread(callable_mp_static(&_set_phasor_sky).bind(environment, phasor_sky_diffuse_spread, phasor_sky_reflection_blur));
+		RS::get_singleton()->call_on_render_thread(callable_mp_static(&_set_phasor_settings).bind(environment, phasor_sky_diffuse_spread, phasor_sky_reflection_blur, phasor_motion_blur_enabled));
 	}
+}
+
+void Environment::set_phasor_motion_blur_enabled(bool p_enabled) {
+	phasor_motion_blur_enabled = p_enabled;
+	_update_phasor_settings();
+}
+
+bool Environment::is_phasor_motion_blur_enabled() const {
+	return phasor_motion_blur_enabled;
 }
 
 void Environment::set_phasor_sky_diffuse_spread(float p_spread) {
 	phasor_sky_diffuse_spread = CLAMP(p_spread, 0.0f, 1.0f);
-	_update_phasor_sky();
+	_update_phasor_settings();
 }
 
 float Environment::get_phasor_sky_diffuse_spread() const {
@@ -112,7 +122,7 @@ float Environment::get_phasor_sky_diffuse_spread() const {
 
 void Environment::set_phasor_sky_reflection_blur(float p_blur) {
 	phasor_sky_reflection_blur = CLAMP(p_blur, 0.0f, 1.0f);
-	_update_phasor_sky();
+	_update_phasor_settings();
 }
 
 float Environment::get_phasor_sky_reflection_blur() const {
@@ -336,7 +346,8 @@ float Environment::get_ssr_depth_tolerance() const {
 }
 
 void Environment::_update_ssr() {
-	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+	const RenderingMethodInfo *info = RenderingMethodInfo::find(OS::get_singleton()->get_current_rendering_method());
+	if (info && !info->has_feature(RenderingMethodInfo::SSR)) {
 		return;
 	}
 	RS::get_singleton()->environment_set_ssr(
@@ -432,7 +443,8 @@ float Environment::get_ssao_ao_channel_affect() const {
 }
 
 void Environment::_update_ssao() {
-	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+	const RenderingMethodInfo *info = RenderingMethodInfo::find(OS::get_singleton()->get_current_rendering_method());
+	if (info && !info->has_feature(RenderingMethodInfo::SSAO)) {
 		return;
 	}
 	RS::get_singleton()->environment_set_ssao(
@@ -496,7 +508,8 @@ float Environment::get_ssil_normal_rejection() const {
 }
 
 void Environment::_update_ssil() {
-	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+	const RenderingMethodInfo *info = RenderingMethodInfo::find(OS::get_singleton()->get_current_rendering_method());
+	if (info && !info->has_feature(RenderingMethodInfo::SSIL)) {
 		return;
 	}
 	RS::get_singleton()->environment_set_ssil(
@@ -628,7 +641,8 @@ float Environment::get_sdfgi_probe_bias() const {
 }
 
 void Environment::_update_sdfgi() {
-	if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
+	const RenderingMethodInfo *info = RenderingMethodInfo::find(OS::get_singleton()->get_current_rendering_method());
+	if (info && !info->has_feature(RenderingMethodInfo::SDFGI)) {
 		return;
 	}
 	RS::get_singleton()->environment_set_sdfgi(
@@ -1151,10 +1165,31 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 		return;
 	}
 
-	const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
-	if (phasor && (p_property.name.begins_with("ssao_") || p_property.name.begins_with("ssil_") || p_property.name.begins_with("ssr_") || p_property.name.begins_with("sdfgi_"))) {
-		// Preserve the original storage flags, including editor-only derived distances.
-		p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	const bool phasor = method == "phasor";
+	const RenderingMethodInfo *info = RenderingMethodInfo::find(method);
+	if (info) {
+		static constexpr struct {
+			RenderingMethodInfo::Feature feature;
+			const char *prefix;
+		} effects[] = {
+			{ RenderingMethodInfo::SSAO, "ssao_" },
+			{ RenderingMethodInfo::SSIL, "ssil_" },
+			{ RenderingMethodInfo::SSR, "ssr_" },
+			{ RenderingMethodInfo::SDFGI, "sdfgi_" },
+		};
+		for (const auto &effect : effects) {
+			if (!info->has_feature(effect.feature) && p_property.name.begins_with(effect.prefix)) {
+				// Keep storage flags intact, including editor-only derived distances.
+				p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+				return;
+			}
+		}
+	}
+	if (p_property.name == "phasor_motion_blur_enabled") {
+		if (!phasor) {
+			p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+		}
 		return;
 	}
 	if (p_property.name == "phasor_sky_diffuse_spread") {
@@ -1248,8 +1283,8 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 		}
 	}
 
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
-		// Hide SSAO properties that only work in Forward+.
+	if (!info && method != "forward_plus") {
+		// Other built-in renderers expose only the basic SSAO properties.
 		if (p_property.name.begins_with("ssao_")) {
 			if ((p_property.name != "ssao_enabled") && (p_property.name != "ssao_radius") && (p_property.name != "ssao_intensity")) {
 				p_property.usage = PROPERTY_USAGE_NO_EDITOR;
@@ -1347,6 +1382,11 @@ void Environment::_bind_methods() {
 	ADD_GROUP("Phasor Sky", "phasor_sky_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "phasor_sky_diffuse_spread", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_phasor_sky_diffuse_spread", "get_phasor_sky_diffuse_spread");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "phasor_sky_reflection_blur", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_phasor_sky_reflection_blur", "get_phasor_sky_reflection_blur");
+
+	ClassDB::bind_method(D_METHOD("set_phasor_motion_blur_enabled", "enabled"), &Environment::set_phasor_motion_blur_enabled);
+	ClassDB::bind_method(D_METHOD("is_phasor_motion_blur_enabled"), &Environment::is_phasor_motion_blur_enabled);
+	ADD_GROUP("Phasor Motion Blur", "phasor_motion_blur_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "phasor_motion_blur_enabled"), "set_phasor_motion_blur_enabled", "is_phasor_motion_blur_enabled");
 
 	// Ambient light
 

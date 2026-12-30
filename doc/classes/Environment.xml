@@ -200,6 +200,9 @@
 			The strength that is used when blurring across the screen to generate the glow effect. This affects the distance and intensity of the blur. When using the Mobile rendering method, this should be increased to compensate for the lower dynamic range.
 			[b]Note:[/b] [member glow_strength] has no effect when using the Compatibility rendering method, due to this rendering method using a simpler glow implementation optimized for low-end devices.
 		</member>
+		<member name="phasor_motion_blur_enabled" type="bool" setter="set_phasor_motion_blur_enabled" getter="is_phasor_motion_blur_enabled" default="false">
+			If [code]true[/code], Phasor estimates motion blur from camera movement or a moving object's screen bounds. This avoids a per-pixel velocity buffer. Blur can extend beyond the object's silhouette.
+		</member>
 		<member name="phasor_sky_diffuse_spread" type="float" setter="set_phasor_sky_diffuse_spread" getter="get_phasor_sky_diffuse_spread" default="1.0">
 			Controls how much Phasor blurs the sky when sampling ambient light. At [code]0.0[/code], bright areas keep their direction. At [code]1.0[/code], the light spreads more evenly. The visible sky stays sharp.
 		</member>

@@ -39,6 +39,8 @@
 
 #include <thirdparty/misc/smolv.h>
 
+#include <vk_enum_string_helper.h>
+
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 #include "platform/android/java_godot_wrapper.h"
 #include "platform/android/os_android.h"
@@ -588,6 +590,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME, false);
+	if (context_driver->functions_get().GetPhysicalDeviceFeatures2 != nullptr) {
+		_register_requested_device_extension(VK_KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY_EXTENSION_NAME, false);
+		if (OS::get_singleton()->is_stdout_verbose()) {
+			_register_requested_device_extension(VK_EXT_SUBPASS_MERGE_FEEDBACK_EXTENSION_NAME, false);
+		}
+	}
 	_register_requested_device_extension(VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME, false);
@@ -937,6 +945,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDevicePipelineCreationCacheControlFeatures pipeline_cache_control_features = {};
 		VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters = {};
 		VkPhysicalDeviceSubgroupSizeControlFeatures subgroup_features = {};
+		VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures zero_initialize = {};
+		VkPhysicalDeviceSubpassMergeFeedbackFeaturesEXT merge_feedback = {};
 		VkPhysicalDeviceMaintenance4Features maintenance4 = {};
 		VkPhysicalDeviceDynamicRenderingFeatures dynamic_rendering = {};
 		VkPhysicalDeviceDynamicRenderingLocalReadFeatures local_read = {};
@@ -1022,6 +1032,17 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			subgroup_features.pNext = next_features;
 			next_features = &subgroup_features;
 		}
+		if (api >= VK_API_VERSION_1_3 || enabled_device_extension_names.has(VK_KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY_EXTENSION_NAME)) {
+			zero_initialize.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES;
+			zero_initialize.pNext = next_features;
+			next_features = &zero_initialize;
+		}
+		if (enabled_device_extension_names.has(VK_EXT_SUBPASS_MERGE_FEEDBACK_EXTENSION_NAME) &&
+				(use_1_2_features || enabled_device_extension_names.has(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME))) {
+			merge_feedback.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBPASS_MERGE_FEEDBACK_FEATURES_EXT;
+			merge_feedback.pNext = next_features;
+			next_features = &merge_feedback;
+		}
 		if (api >= VK_API_VERSION_1_3) {
 			maintenance4.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES;
 			maintenance4.pNext = next_features;
@@ -1076,6 +1097,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		shader_capabilities.draw_parameters = draw_parameters.shaderDrawParameters;
 		subgroup_capabilities.size_control_is_supported = subgroup_features.subgroupSizeControl;
 		subgroup_capabilities.compute_full_subgroups = subgroup_features.computeFullSubgroups;
+		zero_initialize_workgroup_memory = zero_initialize.shaderZeroInitializeWorkgroupMemory;
+		subpass_merge_feedback = merge_feedback.subpassMergeFeedback;
 		maintenance4_support = maintenance4.maintenance4;
 		synchronization2_support = sync_2_features.synchronization2;
 		dynamic_rendering_support = dynamic_rendering.dynamicRendering;
@@ -1193,7 +1216,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			subgroup_properties.pNext = next_properties;
 			next_properties = &subgroup_properties;
 
-			if (subgroup_capabilities.size_control_is_supported) {
+			if (physical_device_properties.apiVersion >= VK_API_VERSION_1_3 || subgroup_capabilities.size_control_is_supported) {
 				subgroup_size_control_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
 				subgroup_size_control_properties.pNext = next_properties;
 				next_properties = &subgroup_size_control_properties;
@@ -1252,7 +1275,9 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		// - supportedOperations has VK_SUBGROUP_FEATURE_QUAD_BIT.
 		subgroup_capabilities.quad_operations_in_all_stages = subgroup_properties.quadOperationsInAllStages;
 
-		if (subgroup_capabilities.size_control_is_supported && (subgroup_size_control_properties.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) {
+		// SPIR-V 1.6 allows varying widths even when the application cannot
+		// request a specific subgroup size for the compute stage.
+		if (physical_device_properties.apiVersion >= VK_API_VERSION_1_3 || (subgroup_size_control_properties.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) {
 			subgroup_capabilities.min_size = subgroup_size_control_properties.minSubgroupSize;
 			subgroup_capabilities.max_size = subgroup_size_control_properties.maxSubgroupSize;
 		}
@@ -1543,6 +1568,20 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		subgroup_features.pNext = create_info_next;
 		create_info_next = &subgroup_features;
 	}
+	VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures zero_initialize = {};
+	if (zero_initialize_workgroup_memory) {
+		zero_initialize.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES;
+		zero_initialize.shaderZeroInitializeWorkgroupMemory = VK_TRUE;
+		zero_initialize.pNext = create_info_next;
+		create_info_next = &zero_initialize;
+	}
+	VkPhysicalDeviceSubpassMergeFeedbackFeaturesEXT merge_feedback = {};
+	if (subpass_merge_feedback) {
+		merge_feedback.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBPASS_MERGE_FEEDBACK_FEATURES_EXT;
+		merge_feedback.subpassMergeFeedback = VK_TRUE;
+		merge_feedback.pNext = create_info_next;
+		create_info_next = &merge_feedback;
+	}
 	VkPhysicalDeviceMaintenance4Features maintenance4 = {};
 	if (maintenance4_support) {
 		maintenance4.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES;
@@ -1663,9 +1702,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		device_functions.AcquireNextImageKHR = PFN_vkAcquireNextImageKHR(functions.GetDeviceProcAddr(vk_device, "vkAcquireNextImageKHR"));
 		device_functions.QueuePresentKHR = PFN_vkQueuePresentKHR(functions.GetDeviceProcAddr(vk_device, "vkQueuePresentKHR"));
 
-		if (enabled_device_extension_names.has(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)) {
-			device_functions.CreateRenderPass2KHR = PFN_vkCreateRenderPass2KHR(functions.GetDeviceProcAddr(vk_device, "vkCreateRenderPass2KHR"));
-			device_functions.EndRenderPass2KHR = PFN_vkCmdEndRenderPass2KHR(functions.GetDeviceProcAddr(vk_device, "vkCmdEndRenderPass2KHR"));
+		if (enable_1_2_features || enabled_device_extension_names.has(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)) {
+			device_functions.CreateRenderPass2KHR = PFN_vkCreateRenderPass2KHR(functions.GetDeviceProcAddr(vk_device, enable_1_2_features ? "vkCreateRenderPass2" : "vkCreateRenderPass2KHR"));
+			device_functions.EndRenderPass2KHR = PFN_vkCmdEndRenderPass2KHR(functions.GetDeviceProcAddr(vk_device, enable_1_2_features ? "vkCmdEndRenderPass2" : "vkCmdEndRenderPass2KHR"));
 		}
 
 		// Debug marker extensions.
@@ -2078,7 +2117,7 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 #endif
 
 	shader_container_format.set_device_target(physical_device_properties.apiVersion, maintenance4_support);
-	print_verbose(vformat("Vulkan accelerated unsigned dot 4x8=%d, pipeline cache control=%d", int(packed_unsigned_dot), int(pipeline_cache_control_support)));
+	print_verbose(vformat("Vulkan accelerated unsigned dot 4x8=%d, workgroup memory zero initialization=%d, pipeline cache control=%d", int(packed_unsigned_dot), int(zero_initialize_workgroup_memory), int(pipeline_cache_control_support)));
 	print_verbose(vformat("Vulkan shader target 1.%d, compute SPIR-V 1.%d, fragment SPIR-V 1.%d, full subgroups=%d, draw parameters=%d, sync2=%d, dynamic rendering=%d, local read=%d",
 			VK_API_VERSION_MINOR(shader_container_format.get_shader_language_version()), (shader_container_format.get_shader_spirv_version(SHADER_STAGE_COMPUTE) >> 8) & 255,
 			(shader_container_format.get_shader_spirv_version(SHADER_STAGE_FRAGMENT) >> 8) & 255,
@@ -5914,9 +5953,45 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 		create_info.pNext = vk_fdm_info;
 	}
 
+	// Request merge diagnostics only when constructing a multipass render pass in verbose mode.
+	struct SubpassFeedback {
+		VkRenderPassSubpassFeedbackCreateInfoEXT request = {};
+		VkRenderPassSubpassFeedbackInfoEXT result = {};
+	};
+	VkRenderPassCreationFeedbackInfoEXT merge_result = {};
+	VkRenderPassCreationFeedbackCreateInfoEXT merge_request = {};
+	LocalVector<SubpassFeedback> feedback;
+	if (subpass_merge_feedback && device_functions.CreateRenderPass2KHR && create_info.subpassCount > 1) {
+		merge_request.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATION_FEEDBACK_CREATE_INFO_EXT;
+		merge_request.pRenderPassFeedback = &merge_result;
+		merge_request.pNext = create_info.pNext;
+		create_info.pNext = &merge_request;
+		feedback.resize(create_info.subpassCount);
+		for (uint32_t i = 0; i < create_info.subpassCount; ++i) {
+			auto &request = feedback[i].request;
+			request.sType = VK_STRUCTURE_TYPE_RENDER_PASS_SUBPASS_FEEDBACK_CREATE_INFO_EXT;
+			request.pSubpassFeedback = &feedback[i].result;
+			request.pNext = vk_subpasses[i].pNext;
+			vk_subpasses[i].pNext = &request;
+		}
+	}
+
 	VkRenderPass vk_render_pass = VK_NULL_HANDLE;
 	VkResult res = _create_render_pass(vk_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_RENDER_PASS), &vk_render_pass);
 	ERR_FAIL_COND_V_MSG(res, RenderPassID(), vformat("Couldn't create Vulkan render pass (VkResult error %d).", res));
+
+	if (!feedback.is_empty()) {
+		String message = vformat("Vulkan subpass merge: %d subpasses, %d attachments, physical passes=%d", create_info.subpassCount, create_info.attachmentCount, merge_result.postMergeSubpassCount);
+		// Subpass zero has no predecessor to merge with.
+		for (uint32_t i = 1; i < feedback.size(); ++i) {
+			const auto &result = feedback[i].result;
+			message += vformat("\n  Subpass %d (%d inputs) -> %d: %s", i, vk_subpasses[i].inputAttachmentCount, result.postMergeIndex, string_VkSubpassMergeStatusEXT(result.subpassMergeStatus));
+			if (result.description[0]) {
+				message += String(" ") + String::utf8(result.description);
+			}
+		}
+		print_verbose(message);
+	}
 
 	RenderPassInfo *render_pass = VersatileResource::allocate<RenderPassInfo>(resources_allocator);
 	render_pass->vk_render_pass = vk_render_pass;

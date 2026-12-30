@@ -138,13 +138,9 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 
 layout(location = 0) out vec4 frag_color;
 
-#ifdef USE_DEBANDING
-// https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare
-vec3 interleaved_gradient_noise(vec2 pos) {
-	const vec3 magic = vec3(0.06711056f, 0.00583715f, 52.9829189f);
-	float res = fract(magic.z * fract(dot(pos, magic.xy))) * 2.0 - 1.0;
-	return vec3(res, -res, res) / 255.0;
-}
+#if defined(USE_DEBANDING) && !(defined(SKY_SCREEN_DEBANDING) && defined(USE_CUBEMAP_PASS))
+#define APPLY_SKY_DEBANDING
+#include "../sky_debanding_inc.glsl"
 #endif
 
 vec4 volumetric_fog_process(vec2 screen_uv) {
@@ -179,14 +175,15 @@ vec4 fog_process(vec3 view, vec3 sky_color) {
 float acos_approx(float p_x) {
 	float x = abs(p_x);
 	float res = -0.156583f * x + (M_PI / 2.0);
-	res *= sqrt(1.0f - x);
+	res *= sqrt(max(1.0f - x, 0.0));
 	return (p_x >= 0.0) ? res : M_PI - res;
 }
 
 // Based on https://math.stackexchange.com/questions/1098487/atan2-faster-approximation
 // but using the Eberly coefficients from https://seblagarde.wordpress.com/2014/12/01/inverse-trigonometric-functions-gpu-optimization-for-amd-gcn-architecture/.
 float atan2_approx(float y, float x) {
-	float a = min(abs(x), abs(y)) / max(abs(x), abs(y));
+	// At a panorama pole, both horizontal components can be exactly zero.
+	float a = min(abs(x), abs(y)) / max(max(abs(x), abs(y)), 1e-12);
 	float s = a * a;
 	float poly = 0.0872929f;
 	poly = -0.301895f + poly * s;
@@ -204,7 +201,8 @@ void main() {
 	vec2 uv = uv_interp * 0.5 + 0.5;
 	vec3 cube_normal;
 #ifdef USE_CUBEMAP_PASS
-	cube_normal = oct_to_vec3_with_border(uv, params.border_size.y);
+	// Normalize once after applying the sky orientation.
+	cube_normal = oct_to_unnormalized_vec3_with_border(uv, params.border_size.y);
 #else
 #ifdef USE_MULTIVIEW
 	// In multiview our projection matrices will contain positional and rotational offsets that we need to properly unproject.
@@ -313,7 +311,7 @@ void main() {
 		frag_color.a = 0.0;
 	}
 
-#ifdef USE_DEBANDING
+#ifdef APPLY_SKY_DEBANDING
 	frag_color.rgb += interleaved_gradient_noise(gl_FragCoord.xy) * params.luminance_multiplier;
 #endif
 }

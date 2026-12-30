@@ -30,6 +30,7 @@
 
 #include "fog_volume.h"
 
+#include "core/config/rendering_method_info.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/main/viewport.h"
@@ -124,8 +125,8 @@ PackedStringArray FogVolume::get_configuration_warnings() const {
 
 	Ref<Environment> environment = get_viewport()->find_world_3d()->get_environment();
 
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && OS::get_singleton()->get_current_rendering_method() != "phasor") {
-		warnings.push_back(RTR("Fog Volumes are only visible when using Forward+ or Phasor."));
+	if (!RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::FOG_VOLUMES)) {
+		warnings.push_back(RTR("The current rendering method does not support Fog Volumes."));
 		return warnings;
 	}
 

@@ -24,14 +24,6 @@ jobs:
       SERVICE_ACCOUNT_KEY: ${{ secrets.SERVICE_ACCOUNT_KEY }}
       SUBMODULE_READ_TOKEN: ${{ secrets.SUBMODULE_READ_TOKEN }}
 
-  ios-build:
-    name: 🍏 iOS
-    needs: static-checks
-    if: needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request'
-    uses: ./.github/workflows/ios_builds.yml
-    secrets:
-      SUBMODULE_READ_TOKEN: ${{ secrets.SUBMODULE_READ_TOKEN }}
-
   linux-build:
     name: 🐧 Linux
     needs: static-checks
@@ -39,14 +31,6 @@ jobs:
     uses: ./.github/workflows/linux_builds.yml
     with:
       changed-files: ${{ needs.static-checks.outputs.changed-files }}
-    secrets:
-      SUBMODULE_READ_TOKEN: ${{ secrets.SUBMODULE_READ_TOKEN }}
-
-  macos-build:
-    name: 🍎 macOS
-    needs: static-checks
-    if: needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request'
-    uses: ./.github/workflows/macos_builds.yml
     secrets:
       SUBMODULE_READ_TOKEN: ${{ secrets.SUBMODULE_READ_TOKEN }}
 

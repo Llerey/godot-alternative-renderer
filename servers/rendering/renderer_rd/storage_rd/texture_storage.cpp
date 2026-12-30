@@ -1629,6 +1629,21 @@ RID TextureStorage::texture_create_from_native_handle(RSE::TextureType p_type, I
 	return texture;
 }
 
+TextureStorage::Texture *TextureStorage::_get_texture_base(Texture *p_texture) const {
+	while (p_texture && p_texture->proxy_to.is_valid()) {
+		p_texture = texture_owner.get_or_null(p_texture->proxy_to);
+	}
+	return p_texture;
+}
+
+void TextureStorage::_mark_texture_2d_changed(Texture *p_texture) {
+	Texture *base = _get_texture_base(p_texture);
+	ERR_FAIL_NULL(base);
+	base->upload_version++;
+	// Resolve proxy views once per atlas update, even after several uploads.
+	decal_atlas.draw_dirty |= !decal_atlas.textures.is_empty();
+}
+
 void TextureStorage::_texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer, bool p_immediate) {
 	ERR_FAIL_COND(p_image.is_null() || p_image->is_empty());
 
@@ -1648,7 +1663,9 @@ void TextureStorage::_texture_2d_update(RID p_texture, const Ref<Image> &p_image
 	TextureToRDFormat f;
 	Ref<Image> validated = _validate_texture_format(p_image, f);
 
-	RD::get_singleton()->texture_update(tex->rd_texture, p_layer, validated->get_data());
+	if (RD::get_singleton()->texture_update(tex->rd_texture, p_layer, validated->get_data()) == OK) {
+		_mark_texture_2d_changed(tex);
+	}
 }
 
 void TextureStorage::texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) {
@@ -1690,7 +1707,11 @@ void TextureStorage::texture_3d_update(RID p_texture, const Vector<Ref<Image>> &
 		}
 	}
 
-	RD::get_singleton()->texture_update(tex->rd_texture, 0, all_data);
+	if (RD::get_singleton()->texture_update(tex->rd_texture, 0, all_data) == OK) {
+		Texture *base = _get_texture_base(tex);
+		ERR_FAIL_NULL(base);
+		base->upload_version++;
+	}
 }
 
 void TextureStorage::texture_external_update(RID p_texture, int p_width, int p_height, uint64_t p_external_buffer) {
@@ -1721,6 +1742,7 @@ void TextureStorage::texture_proxy_update(RID p_texture, RID p_proxy_to) {
 
 	// Copy canvas_texture so it doesn't leak.
 	CanvasTexture *canvas_texture = tex->canvas_texture;
+	const bool resized = tex->width != proxy_to->width || tex->height != proxy_to->height;
 
 	*tex = *proxy_to;
 
@@ -1737,6 +1759,12 @@ void TextureStorage::texture_proxy_update(RID p_texture, RID p_proxy_to) {
 		tex->rd_view.format_override = tex->rd_format_srgb;
 		tex->rd_texture_srgb = RD::get_singleton()->texture_create_shared(tex->rd_view, proxy_to->rd_texture);
 	}
+	if (resized) {
+		decal_atlas_mark_dirty_on_texture(p_texture);
+	} else {
+		decal_atlas.draw_dirty |= decal_atlas.textures.has(p_texture);
+	}
+	area_light_atlas_mark_dirty_on_texture(p_texture);
 }
 
 // Output textures in p_textures must ALL BE THE SAME SIZE
@@ -1881,14 +1909,10 @@ void TextureStorage::texture_drawable_blit_rect(const TypedArray<RID> &p_texture
 
 	// DRAW!!
 	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 6u);
-	// Detect if any target is in Decal Atlas and also draw to Decal Atlas?
-
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
-	i = 0;
-	while (i < p_textures.size()) {
-		decal_atlas_mark_draw_on_texture(p_textures[i]);
-		i += 1;
+	for (int target = 0; target < p_textures.size(); ++target) {
+		_mark_texture_2d_changed(get_texture(p_textures[target]));
 	}
 }
 
@@ -2019,6 +2043,11 @@ Vector<Ref<Image>> TextureStorage::texture_3d_get(RID p_texture) const {
 
 void TextureStorage::texture_drawable_generate_mipmaps(RID p_texture) {
 	Texture *tex = get_texture(p_texture);
+	ERR_FAIL_NULL(tex);
+	if (tex->mipmaps <= 1) {
+		return;
+	}
+	ERR_FAIL_COND(tex->cached_rd_slices.size() != tex->mipmaps);
 	CopyEffects *copy_effects = CopyEffects::get_singleton();
 	ERR_FAIL_NULL(copy_effects);
 
@@ -2026,15 +2055,12 @@ void TextureStorage::texture_drawable_generate_mipmaps(RID p_texture) {
 	int width = tex->width;
 	int height = tex->height;
 
-	RID source = tex->rd_texture;
-	RID dest = tex->cached_rd_slices[0];
-
 	for (uint32_t m = 1; m < mipmaps; m++) {
 		width = MAX(1, width >> 1);
 		height = MAX(1, height >> 1);
 
-		source = dest;
-		dest = RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), source, 0, m, 1, RD::TEXTURE_SLICE_2D);
+		const RID source = tex->cached_rd_slices[m - 1];
+		const RID dest = tex->cached_rd_slices[m];
 
 		if (copy_effects->get_raster_effects().has_flag(CopyEffects::RASTER_EFFECT_COPY)) {
 			copy_effects->make_mipmap_raster(source, dest, Size2i(width, height));
@@ -2042,6 +2068,7 @@ void TextureStorage::texture_drawable_generate_mipmaps(RID p_texture) {
 			copy_effects->make_mipmap(source, dest, Size2i(width, height));
 		}
 	}
+	_mark_texture_2d_changed(tex);
 }
 
 RID TextureStorage::texture_drawable_get_default_material() const {
@@ -2336,11 +2363,15 @@ void TextureStorage::texture_rd_initialize(RID p_texture, const RID &p_rd_textur
 }
 
 RID TextureStorage::texture_get_rd_texture(RID p_texture, bool p_srgb) const {
-	if (p_texture.is_null()) {
-		return RID();
-	}
+	return texture_get_rd_texture(p_texture, p_srgb, nullptr);
+}
 
-	Texture *tex = texture_owner.get_or_null(p_texture);
+RID TextureStorage::texture_get_rd_texture(RID p_texture, bool p_srgb, uint32_t *r_upload_version) const {
+	Texture *tex = p_texture.is_valid() ? texture_owner.get_or_null(p_texture) : nullptr;
+	if (r_upload_version) {
+		const Texture *base = _get_texture_base(tex);
+		*r_upload_version = base ? base->upload_version : 0;
+	}
 	if (!tex) {
 		return RID();
 	}
@@ -3868,20 +3899,6 @@ void TextureStorage::decal_atlas_mark_dirty_on_texture(RID p_texture) {
 	}
 }
 
-void TextureStorage::decal_atlas_mark_draw_on_texture(RID p_texture) {
-	if (decal_atlas.dirty) {
-		return; // Don't mess with it while it's dirty anyway.
-	}
-
-	if (decal_atlas.textures.has(p_texture)) {
-		// Belongs to `decal_atlas`.
-		DecalAtlas::Texture *t = decal_atlas.textures.getptr(p_texture);
-		t->drawn = true;
-
-		decal_atlas.draw_dirty = true;
-	}
-}
-
 void TextureStorage::decal_atlas_remove_texture(RID p_texture) {
 	if (decal_atlas.textures.has(p_texture)) {
 		decal_atlas.textures.erase(p_texture);
@@ -3900,6 +3917,20 @@ void TextureStorage::decal_atlas_redraw_textures() {
 
 	decal_atlas.draw_dirty = false;
 
+	LocalVector<RID> changed;
+	for (KeyValue<RID, DecalAtlas::Texture> &entry : decal_atlas.textures) {
+		Texture *view = get_texture(entry.key);
+		const Texture *base = _get_texture_base(view);
+		if (base && (entry.value.source != view->rd_texture || entry.value.upload_version != base->upload_version)) {
+			changed.push_back(entry.key);
+			entry.value.source = view->rd_texture;
+			entry.value.upload_version = base->upload_version;
+		}
+	}
+	if (changed.is_empty()) {
+		return;
+	}
+
 	CopyEffects *copy_effects = CopyEffects::get_singleton();
 	ERR_FAIL_NULL(copy_effects);
 	ERR_FAIL_COND(decal_atlas.texture.is_null());
@@ -3911,13 +3942,10 @@ void TextureStorage::decal_atlas_redraw_textures() {
 		if (decal_atlas.textures.size()) {
 			if (i == 0) {
 				RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(mm.fb);
-				for (const KeyValue<RID, DecalAtlas::Texture> &E : decal_atlas.textures) {
-					DecalAtlas::Texture *t = decal_atlas.textures.getptr(E.key);
-					if (t->drawn) {
-						Texture *src_tex = get_texture(E.key);
-						copy_effects->copy_to_atlas_fb(src_tex->rd_texture, mm.fb, t->uv_rect, draw_list, false, t->panorama_to_dp_users > 0);
-						t->drawn = false;
-					}
+				for (RID texture : changed) {
+					const DecalAtlas::Texture &entry = decal_atlas.textures[texture];
+					const Texture *src_tex = get_texture(texture);
+					copy_effects->copy_to_atlas_fb(src_tex->rd_texture, mm.fb, entry.uv_rect, draw_list, false, entry.panorama_to_dp_users > 0);
 				}
 
 				RD::get_singleton()->draw_list_end();
@@ -4134,7 +4162,8 @@ void TextureStorage::update_decal_atlas() {
 					Texture *src_tex = get_texture(E.key);
 
 					copy_effects->copy_to_atlas_fb(src_tex->rd_texture, mm.fb, t->uv_rect, draw_list, false, t->panorama_to_dp_users > 0);
-					t->drawn = false;
+					t->source = src_tex->rd_texture;
+					t->upload_version = _get_texture_base(src_tex)->upload_version;
 				}
 
 				RD::get_singleton()->draw_list_end();

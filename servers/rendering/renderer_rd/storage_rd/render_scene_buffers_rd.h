@@ -228,7 +228,7 @@ public:
 	void clear_context(const StringName &p_context);
 
 	// Allocate shared buffers
-	void allocate_blur_textures();
+	void allocate_blur_textures(bool p_half_only = false);
 
 	// Custom data
 	bool has_custom_data(const StringName &p_name);

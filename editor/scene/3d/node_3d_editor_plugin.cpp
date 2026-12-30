@@ -31,6 +31,7 @@
 #include "node_3d_editor_plugin.h"
 
 #include "core/config/project_settings.h"
+#include "core/config/rendering_method_info.h"
 #include "core/input/input.h"
 #include "core/math/geometry_3d.h"
 #include "core/math/math_funcs.h"
@@ -3109,7 +3110,6 @@ void Node3DEditor::_preview_settings_changed() {
 	}
 
 	{ //preview env
-		const bool phasor = OS::get_singleton()->get_current_rendering_method() == "phasor";
 		sky_material->set_energy_multiplier(environ_energy->get_value());
 		Color ground = environ_ground_color->get_pick_color();
 		Color hz_color = environ_sky_color->get_pick_color().lerp(ground, 0.5);
@@ -3120,8 +3120,10 @@ void Node3DEditor::_preview_settings_changed() {
 		sky_material->set_ground_bottom_color(ground);
 		sky_material->set_ground_horizon_color(hz_color);
 
-		if (!phasor) {
+		if (environ_ao_button->is_visible()) {
 			environment->set_ssao_enabled(environ_ao_button->is_pressed());
+		}
+		if (environ_gi_button->is_visible()) {
 			environment->set_sdfgi_enabled(environ_gi_button->is_pressed());
 		}
 		environment->set_glow_enabled(environ_glow_button->is_pressed());
@@ -4120,9 +4122,9 @@ void fragment() {
 		preview_sun->set_shadow_mode(DirectionalLight3D::SHADOW_PARALLEL_4_SPLITS);
 		preview_environment = memnew(WorldEnvironment);
 		environment.instantiate();
-		if (OS::get_singleton()->get_current_rendering_method() == "phasor") {
-			environ_ao_button->hide();
-			environ_gi_button->hide();
+		if (const RenderingMethodInfo *info = RenderingMethodInfo::find(OS::get_singleton()->get_current_rendering_method())) {
+			environ_ao_button->set_visible(info->has_feature(RenderingMethodInfo::SSAO));
+			environ_gi_button->set_visible(info->has_feature(RenderingMethodInfo::SDFGI));
 		}
 		preview_environment->set_environment(environment);
 		if (GLOBAL_GET("rendering/lights_and_shadows/use_physical_light_units")) {

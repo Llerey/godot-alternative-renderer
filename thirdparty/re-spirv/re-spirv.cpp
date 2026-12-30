@@ -70,6 +70,7 @@ namespace respv {
         case SpvOpAccessChain:
         case SpvOpDecorate:
         case SpvOpMemberDecorate:
+        case SpvOpVectorExtractDynamic:
         case SpvOpVectorShuffle:
         case SpvOpCompositeConstruct:
         case SpvOpCompositeExtract:
@@ -129,6 +130,7 @@ namespace respv {
         case SpvOpMatrixTimesMatrix:
         case SpvOpOuterProduct:
         case SpvOpDot:
+        case SpvOpUDot:
         case SpvOpIAddCarry:
         case SpvOpISubBorrow:
         case SpvOpUMulExtended:
@@ -379,6 +381,7 @@ namespace respv {
             rOperandWordSkip = UINT32_MAX;
             rOperandWordSkipString = false;
             return true;
+        case SpvOpVectorExtractDynamic:
         case SpvOpVectorShuffle:
         case SpvOpCompositeInsert:
         case SpvOpSampledImage:
@@ -405,6 +408,7 @@ namespace respv {
         case SpvOpMatrixTimesMatrix:
         case SpvOpOuterProduct:
         case SpvOpDot:
+        case SpvOpUDot: // The optional packed vector format is a literal, not an ID.
         case SpvOpIAddCarry:
         case SpvOpISubBorrow:
         case SpvOpUMulExtended:
@@ -1838,6 +1842,7 @@ namespace respv {
     bool Shader::process(const void *pData, size_t pSize) {
         // Greatly decreases the costs of adding nodes to the linked list.
         listNodes.reserve(instructions.size() * 2);
+        instructionOutDegrees.assign(instructions.size(), 0);
 
         thread_local std::vector<uint32_t> loopMergeBlockStack;
         thread_local std::vector<uint32_t> loopMergeInstructionStack;
@@ -1970,11 +1975,6 @@ namespace respv {
                         return false;
                     }
                     
-                    // Make sure this label doesn't come from the loop continue.
-                    if (labelId == continueLabelId) {
-                        continue;
-                    }
-
                     uint32_t operandId = dataWords[wordIndex + j];
                     if (operandId >= results.size()) {
                         fprintf(stderr, "SPIR-V Parsing error. Invalid Operand ID: %u.\n", operandId);
@@ -1988,6 +1988,12 @@ namespace respv {
 
                     uint32_t labelIndex = results[labelId].instructionIndex;
                     uint32_t resultIndex = results[operandId].instructionIndex;
+                    // A loop back edge cannot participate in the topological sort,
+                    // but its value is still live when eliminating unused results.
+                    if (labelId == continueLabelId) {
+                        instructionOutDegrees[resultIndex]++;
+                        continue;
+                    }
                     instructionAdjacentListIndices[labelIndex] = addToList(i, instructionAdjacentListIndices[labelIndex], listNodes);
                     instructionAdjacentListIndices[resultIndex] = addToList(i, instructionAdjacentListIndices[resultIndex], listNodes);
                 }
@@ -2123,11 +2129,9 @@ namespace respv {
         const uint32_t *dataWords = reinterpret_cast<const uint32_t *>(pData);
         const size_t dataWordCount = pSize / sizeof(uint32_t);
 
-        // Count the in and out degrees for all instructions.
+        // Add the sortable edges to the loop uses counted during processing.
         instructionInDegrees.clear();
-        instructionOutDegrees.clear();
         instructionInDegrees.resize(instructions.size(), 0);
-        instructionOutDegrees.resize(instructions.size(), 0);
         for (uint32_t i = 0; i < uint32_t(instructions.size()); i++) {
             uint32_t listIndex = instructionAdjacentListIndices[i];
             while (listIndex != UINT32_MAX) {

@@ -463,7 +463,7 @@ void register_scene_types() {
 	GDREGISTER_CLASS(SubViewport);
 	GDREGISTER_CLASS(ViewportTexture);
 
-	GDREGISTER_VIRTUAL_CLASS(CompositorEffect);
+	GDREGISTER_CLASS(CompositorEffect);
 
 	GDREGISTER_ABSTRACT_CLASS(MultiplayerPeer);
 	GDREGISTER_VIRTUAL_CLASS(MultiplayerPeerExtension);

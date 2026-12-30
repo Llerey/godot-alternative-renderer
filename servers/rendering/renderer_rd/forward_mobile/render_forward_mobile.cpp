@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/storage/compositor_storage.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
 #ifndef XR_DISABLED
@@ -1273,6 +1274,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, true);
 
 		// Set clear colors.
+		uint32_t flags = RD::DRAW_CLEAR_DEPTH;
 		Vector<Color> c;
 		if (!load_color) {
 			Color cc = clear_color * inverse_luminance_multiplier;
@@ -1280,18 +1282,22 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				cc.a = 0; // For transparent viewport backgrounds.
 			}
 
-			c.push_back(cc); // Our render buffer.
-			if (rb_data.is_valid()) {
-				if (use_msaa) {
-					c.push_back(clear_color * inverse_luminance_multiplier); // Our resolve buffer.
-				}
-				if (using_subpass_post_process) {
-					c.push_back(Color()); // Our 2D buffer we're copying into.
-				}
+			c.push_back(cc);
+			flags |= RD::DRAW_CLEAR_COLOR_0;
+		}
+		if (using_subpass_post_process && p_render_data->compositor.is_valid()) {
+			const auto *effects = RendererCompositorStorage::get_singleton()->compositor_get_local_effects(p_render_data->compositor);
+			if (effects && !effects->bodies.is_empty()) {
+				tone_mapper->prepare_local_effects(p_render_data->compositor);
+				// Discarded fragments must not expose a previous frame's target.
+				const uint32_t destination = use_msaa ? 2 : 1;
+				flags |= uint32_t(RD::DRAW_CLEAR_COLOR_0) << destination;
+				c.resize(destination + 1);
+				c.write[destination] = Color(0, 0, 0, 0);
 			}
 		}
 
-		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, load_color ? RD::DRAW_CLEAR_DEPTH : (RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0, p_render_data->render_region, breadcrumb);
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, flags, c, 0.0f, 0, p_render_data->render_region, breadcrumb);
 		RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
 
 		if (copy_canvas) {

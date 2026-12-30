@@ -30,6 +30,7 @@
 
 #include "mesh_storage.h"
 
+#include "core/config/rendering_method_info.h"
 #include "core/io/marshalls.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_viewport.h"
@@ -413,7 +414,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	s->format = new_surface.format;
 	s->primitive = new_surface.primitive;
 
-	const bool compute_geometry = OS::get_singleton()->get_current_rendering_method() == "phasor" && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES;
+	const bool compute_geometry = new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && RenderingMethodInfo::supports(OS::get_singleton()->get_current_rendering_method(), RenderingMethodInfo::COMPUTE_GEOMETRY);
 	const bool use_as_storage = (new_surface.skin_data.size() || mesh->blend_shape_count > 0);
 	s->has_box_faces = compute_geometry && !use_as_storage && _surface_has_box_faces(new_surface);
 	const bool requested_storage_buffer = (new_surface.format & RSE::ARRAY_FLAG_USE_STORAGE_BUFFER);
@@ -645,7 +646,10 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
-	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->attribute_buffer, p_offset, data_size, r);
+	Mesh::Surface *surface = mesh->surfaces[p_surface];
+	if (RD::get_singleton()->buffer_update(surface->attribute_buffer, p_offset, data_size, r) == OK) {
+		surface->attribute_version++;
+	}
 }
 
 void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {

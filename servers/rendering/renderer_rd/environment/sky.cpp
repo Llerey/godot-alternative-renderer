@@ -53,6 +53,25 @@ using namespace RendererRD;
 ////////////////////////////////////////////////////////////////////////////////
 // SKY SHADER
 
+// Keep dependency tracking and generated GLSL names in sync.
+#define SKY_LIGHT_FIELDS(m_index) \
+	{ "LIGHT" #m_index "_ENABLED", "directional_lights.data[" #m_index "].enabled" }, \
+			{ "LIGHT" #m_index "_DIRECTION", "directional_lights.data[" #m_index "].direction_energy.xyz" }, \
+			{ "LIGHT" #m_index "_ENERGY", "directional_lights.data[" #m_index "].direction_energy.w" }, \
+			{ "LIGHT" #m_index "_COLOR", "directional_lights.data[" #m_index "].color_size.xyz" }, \
+			{ "LIGHT" #m_index "_SIZE", "directional_lights.data[" #m_index "].color_size.w" }
+
+static constexpr struct SkyLightField {
+	const char *name;
+	const char *expression;
+} sky_light_fields[] = {
+	SKY_LIGHT_FIELDS(0),
+	SKY_LIGHT_FIELDS(1),
+	SKY_LIGHT_FIELDS(2),
+	SKY_LIGHT_FIELDS(3),
+};
+#undef SKY_LIGHT_FIELDS
+
 void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	//compile
 
@@ -72,12 +91,16 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	uses_time = false;
 	uses_radiance = false;
 	uses_camera_pass = false;
+	disables_fog = false;
+	uses_debanding = false;
 	uses_half_res = false;
 	uses_quarter_res = false;
 	uses_position = false;
 	uses_light = false;
 
-	actions.render_mode_flags["disable_fog"] = &uses_camera_pass;
+	actions.render_mode_flags["disable_fog"] = &disables_fog;
+	actions.render_mode_flags["use_debanding"] = &uses_debanding;
+	actions.usage_flag_pointers["FRAGCOORD"] = &uses_camera_pass;
 	actions.usage_flag_pointers["SCREEN_UV"] = &uses_camera_pass;
 	actions.usage_flag_pointers["AT_CUBEMAP_PASS"] = &uses_camera_pass;
 	actions.usage_flag_pointers["FOG"] = &uses_camera_pass;
@@ -87,26 +110,9 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["RADIANCE"] = &uses_radiance;
 	actions.usage_flag_pointers["POSITION"] = &uses_position;
-	actions.usage_flag_pointers["LIGHT0_ENABLED"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT0_ENERGY"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT0_DIRECTION"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT0_COLOR"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT0_SIZE"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT1_ENABLED"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT1_ENERGY"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT1_DIRECTION"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT1_COLOR"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT1_SIZE"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT2_ENABLED"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT2_ENERGY"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT2_DIRECTION"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT2_COLOR"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT2_SIZE"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT3_ENABLED"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT3_ENERGY"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT3_DIRECTION"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT3_COLOR"] = &uses_light;
-	actions.usage_flag_pointers["LIGHT3_SIZE"] = &uses_light;
+	for (const SkyLightField &field : sky_light_fields) {
+		actions.usage_flag_pointers[field.name] = &uses_light;
+	}
 
 	actions.uniforms = &uniforms;
 
@@ -115,6 +121,12 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 
 	Error err = scene_singleton->sky.sky_shader.compiler.compile(RSE::SHADER_SKY, code, &actions, path, gen_code);
 	ERR_FAIL_COND_MSG(err != OK, "Shader compilation failed.");
+
+	// A filtered radiance map can be magnified to fill the viewport.
+	// Dither only at the final pixel density in that case.
+	if (uses_debanding && scene_singleton->sky.radiance_filter) {
+		gen_code.defines.push_back("#define SKY_SCREEN_DEBANDING\n");
+	}
 
 	if (version.is_null()) {
 		version = scene_singleton->sky.sky_shader.shader.version_create();
@@ -197,9 +209,27 @@ SkyRD::SkyShaderData::~SkyShaderData() {
 bool SkyRD::SkyMaterialData::update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty) {
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 
-	uniform_set_updated = true;
+	version = ++last_version;
 
-	return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, scene_singleton->sky.sky_shader.shader.version_get_shader(shader_data->version, 0), SKY_SET_MATERIAL, true, true);
+	return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, scene_singleton->sky.sky_shader.shader.version_get_shader(shader_data->version, 0), SKY_SET_MATERIAL, true, true, &texture_sources);
+}
+
+uint64_t SkyRD::SkyMaterialData::get_version() {
+	bool changed = global_uniforms_changed(*shader_data, global_buffer_version);
+	// An in-place texture upload leaves the device view and uniform set intact.
+	// Track it once per material, then let each sky consume the revision.
+	for (TextureSource &source : texture_sources) {
+		uint32_t upload_version;
+		TextureStorage::get_singleton()->texture_get_rd_texture(source.texture, false, &upload_version);
+		if (source.upload_version != upload_version) {
+			source.upload_version = upload_version;
+			changed = true;
+		}
+	}
+	if (changed) {
+		version = ++last_version;
+	}
+	return version;
 }
 
 SkyRD::SkyMaterialData::~SkyMaterialData() {
@@ -790,26 +820,9 @@ void SkyRD::init() {
 		actions.renames["QUARTER_RES_COLOR"] = "quarter_res_color";
 		actions.renames["RADIANCE"] = "radiance";
 		actions.renames["FOG"] = "custom_fog";
-		actions.renames["LIGHT0_ENABLED"] = "directional_lights.data[0].enabled";
-		actions.renames["LIGHT0_DIRECTION"] = "directional_lights.data[0].direction_energy.xyz";
-		actions.renames["LIGHT0_ENERGY"] = "directional_lights.data[0].direction_energy.w";
-		actions.renames["LIGHT0_COLOR"] = "directional_lights.data[0].color_size.xyz";
-		actions.renames["LIGHT0_SIZE"] = "directional_lights.data[0].color_size.w";
-		actions.renames["LIGHT1_ENABLED"] = "directional_lights.data[1].enabled";
-		actions.renames["LIGHT1_DIRECTION"] = "directional_lights.data[1].direction_energy.xyz";
-		actions.renames["LIGHT1_ENERGY"] = "directional_lights.data[1].direction_energy.w";
-		actions.renames["LIGHT1_COLOR"] = "directional_lights.data[1].color_size.xyz";
-		actions.renames["LIGHT1_SIZE"] = "directional_lights.data[1].color_size.w";
-		actions.renames["LIGHT2_ENABLED"] = "directional_lights.data[2].enabled";
-		actions.renames["LIGHT2_DIRECTION"] = "directional_lights.data[2].direction_energy.xyz";
-		actions.renames["LIGHT2_ENERGY"] = "directional_lights.data[2].direction_energy.w";
-		actions.renames["LIGHT2_COLOR"] = "directional_lights.data[2].color_size.xyz";
-		actions.renames["LIGHT2_SIZE"] = "directional_lights.data[2].color_size.w";
-		actions.renames["LIGHT3_ENABLED"] = "directional_lights.data[3].enabled";
-		actions.renames["LIGHT3_DIRECTION"] = "directional_lights.data[3].direction_energy.xyz";
-		actions.renames["LIGHT3_ENERGY"] = "directional_lights.data[3].direction_energy.w";
-		actions.renames["LIGHT3_COLOR"] = "directional_lights.data[3].color_size.xyz";
-		actions.renames["LIGHT3_SIZE"] = "directional_lights.data[3].color_size.w";
+		for (const SkyLightField &field : sky_light_fields) {
+			actions.renames[field.name] = field.expression;
+		}
 		actions.renames["AT_CUBEMAP_PASS"] = "AT_CUBEMAP_PASS";
 		actions.renames["AT_HALF_RES_PASS"] = "AT_HALF_RES_PASS";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
@@ -1013,6 +1026,13 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 
 	material_data->set_as_used();
 
+	auto *renderer = RendererSceneRenderRD::get_singleton();
+	const RID env = p_render_data->environment;
+	// Only the fixed fog term is baked into the sky octmap. Volumetric fog
+	// is composited in the camera pass and never invalidates radiance.
+	const bool sky_fog = renderer->environment_get_fog_enabled(env) &&
+			(!radiance_filter || (!shader_data->disables_fog && renderer->environment_get_fog_sky_affect(env) > 0.0f));
+	const bool sun_scatter_enabled = sky_fog && renderer->environment_get_fog_sun_scatter(env) > 0.001;
 	Sky *sky = get_sky(RendererSceneRenderRD::get_singleton()->environment_get_sky(p_render_data->environment));
 	if (sky) {
 		// Save our screen size; our buffers will already have been cleared.
@@ -1022,8 +1042,6 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 		RSE::SkyMode sky_mode = sky->mode;
 
 		if (!radiance_filter && sky_mode == RSE::SKY_MODE_AUTOMATIC) {
-			bool sun_scatter_enabled = RendererSceneRenderRD::get_singleton()->environment_get_fog_enabled(p_render_data->environment) && RendererSceneRenderRD::get_singleton()->environment_get_fog_sun_scatter(p_render_data->environment) > 0.001;
-
 			if ((shader_data->uses_time || shader_data->uses_position) && sky->radiance_size == Sky::REAL_TIME_SIZE) {
 				sky_mode = RSE::SKY_MODE_REALTIME;
 			} else if (shader_data->uses_light || sun_scatter_enabled || shader_data->ubo_size > 0) {
@@ -1048,68 +1066,38 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 			update_dirty_skys();
 		}
 
-		if (shader_data->uses_time && p_render_data->scene_data->time - sky->prev_time > 0.00001) {
+		if (shader_data->uses_time && Math::abs(p_render_data->scene_data->time - sky->prev_time) > 0.00001) {
 			sky->prev_time = p_render_data->scene_data->time;
 			sky->reflection.dirty = true;
 			RenderingServerDefault::redraw_request();
 		}
 
-		Basis sky_orientation = RendererSceneRenderRD::get_singleton()->environment_get_sky_orientation(p_render_data->environment);
-		if (sky_orientation != sky->prev_orientation) {
-			sky->prev_orientation = sky_orientation;
+		bool changed = false;
+		auto track = [&](auto &r_previous, const auto &p_current) {
+			if (r_previous != p_current) {
+				r_previous = p_current;
+				changed = true;
+			}
+		};
+		track(sky->prev_orientation, renderer->environment_get_sky_orientation(env));
+		track(sky->prev_fog_enabled, sky_fog);
+		if (sky->prev_fog_enabled) {
+			track(sky->prev_fog_aerial_perspective, renderer->environment_get_fog_aerial_perspective(env));
+			track(sky->prev_fog_light_color, renderer->environment_get_fog_light_color(env));
+			track(sky->prev_fog_sun_scatter, renderer->environment_get_fog_sun_scatter(env));
+			track(sky->prev_fog_density, renderer->environment_get_fog_density(env));
+			track(sky->prev_fog_sky_affect, renderer->environment_get_fog_sky_affect(env));
+			track(sky->prev_fog_light_energy, renderer->environment_get_fog_light_energy(env));
+		}
+		if (changed) {
 			sky->reflection.dirty = true;
 			RenderingServerDefault::redraw_request();
 		}
 
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_aerial_perspective(p_render_data->environment) != sky->prev_fog_aerial_perspective) {
-			sky->prev_fog_aerial_perspective = RendererSceneRenderRD::get_singleton()->environment_get_fog_aerial_perspective(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_light_color(p_render_data->environment) != sky->prev_fog_light_color) {
-			sky->prev_fog_light_color = RendererSceneRenderRD::get_singleton()->environment_get_fog_light_color(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_sun_scatter(p_render_data->environment) != sky->prev_fog_sun_scatter) {
-			sky->prev_fog_sun_scatter = RendererSceneRenderRD::get_singleton()->environment_get_fog_sun_scatter(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_enabled(p_render_data->environment) != sky->prev_fog_enabled) {
-			sky->prev_fog_enabled = RendererSceneRenderRD::get_singleton()->environment_get_fog_enabled(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_density(p_render_data->environment) != sky->prev_fog_density) {
-			sky->prev_fog_density = RendererSceneRenderRD::get_singleton()->environment_get_fog_density(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_sky_affect(p_render_data->environment) != sky->prev_fog_sky_affect) {
-			sky->prev_fog_sky_affect = RendererSceneRenderRD::get_singleton()->environment_get_fog_sky_affect(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (RendererSceneRenderRD::get_singleton()->environment_get_fog_light_energy(p_render_data->environment) != sky->prev_fog_light_energy) {
-			sky->prev_fog_light_energy = RendererSceneRenderRD::get_singleton()->environment_get_fog_light_energy(p_render_data->environment);
-			sky->reflection.dirty = true;
-			RenderingServerDefault::redraw_request();
-		}
-
-		if (material_data != sky->prev_material_data) {
+		const uint64_t material_version = material_data->get_version();
+		if (material_data != sky->prev_material_data || material_version != sky->prev_material_version || !material_data->render_target_cache.is_empty()) {
 			sky->prev_material_data = material_data;
-			sky->reflection.dirty = true;
-		}
-
-		if (material_data->uniform_set_updated) {
-			material_data->uniform_set_updated = false;
+			sky->prev_material_version = material_version;
 			sky->reflection.dirty = true;
 		}
 
@@ -1119,7 +1107,6 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 		}
 	}
 
-	bool sun_scatter_enabled = RendererSceneRenderRD::get_singleton()->environment_get_fog_enabled(p_render_data->environment) && RendererSceneRenderRD::get_singleton()->environment_get_fog_sun_scatter(p_render_data->environment) > 0.001;
 	sky_scene_state.ubo.directional_light_count = 0;
 	if (shader_data->uses_light || sun_scatter_enabled) {
 		Basis sky_transform = RendererSceneRenderRD::get_singleton()->environment_get_sky_orientation(p_render_data->environment);
@@ -1213,9 +1200,13 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 			sky_scene_state.last_frame_directional_lights = sky_scene_state.directional_lights;
 			sky_scene_state.directional_lights = temp;
 			sky_scene_state.last_frame_directional_light_count = sky_scene_state.ubo.directional_light_count;
-			if (sky) {
-				sky->reflection.dirty = true;
-			}
+			sky_scene_state.directional_light_version++;
+		}
+
+		// The light buffer is shared, but each sky owns its radiance map.
+		if (sky && sky->prev_directional_light_version != sky_scene_state.directional_light_version) {
+			sky->prev_directional_light_version = sky_scene_state.directional_light_version;
+			sky->reflection.dirty = true;
 		}
 	}
 
@@ -1301,7 +1292,7 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 	RD::get_singleton()->buffer_update(sky_scene_state.uniform_buffer, 0, sizeof(SkySceneState::UBO), &sky_scene_state.ubo);
 }
 
-void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier, float p_brightness_multiplier) {
+void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier, float p_brightness_multiplier, bool p_filter_radiance) {
 	ERR_FAIL_COND(p_render_buffers.is_null());
 	ERR_FAIL_COND(p_env.is_null());
 
@@ -1389,8 +1380,9 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		RD::get_singleton()->draw_command_end_label();
 
 		if (radiance_filter) {
-			radiance_filter->filter(*sky);
-			sky->processing_layer = max_processing_layer;
+			// A directional background consumes only level zero. Keep track
+			// of the pending bands on the sky shared by all viewports.
+			sky->processing_layer = 1;
 		} else if (sky_mode == RSE::SKY_MODE_REALTIME) {
 			sky->reflection.create_reflection_fast_filter(sky_use_octmap_array);
 			if (sky_use_octmap_array) {
@@ -1419,7 +1411,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			sky->radiance_version++;
 		}
 
-	} else {
+	} else if (!radiance_filter) {
 		if (sky_mode == RSE::SKY_MODE_INCREMENTAL && sky->processing_layer < max_processing_layer) {
 			sky->reflection.create_reflection_importance_sample(sky_use_octmap_array, sky->processing_layer, sky_ggx_samples_quality);
 
@@ -1432,6 +1424,10 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 				sky->radiance_version++;
 			}
 		}
+	}
+	if (radiance_filter && p_filter_radiance && sky->processing_layer < max_processing_layer) {
+		radiance_filter->filter(*sky);
+		sky->processing_layer = max_processing_layer;
 	}
 }
 

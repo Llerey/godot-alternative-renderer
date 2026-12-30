@@ -84,6 +84,7 @@ private:
 			uint32_t geometry_version = 0;
 			RID vertex_buffer;
 			uint32_t vertex_buffer_size = 0;
+			uint32_t attribute_version = 0;
 
 			RID attribute_buffer;
 			uint32_t attribute_buffer_size = 0;
@@ -527,6 +528,10 @@ public:
 
 	_FORCE_INLINE_ uint32_t mesh_surface_get_geometry_version(void *p_surface) const {
 		return static_cast<const Mesh::Surface *>(p_surface)->geometry_version;
+	}
+
+	_FORCE_INLINE_ uint32_t mesh_surface_get_attribute_version(void *p_surface) const {
+		return static_cast<const Mesh::Surface *>(p_surface)->attribute_version;
 	}
 
 	_FORCE_INLINE_ RID mesh_surface_get_vertex_buffer(void *p_surface) const {

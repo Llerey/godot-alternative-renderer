@@ -45,6 +45,8 @@
 #include "servers/rendering/renderer_rd/storage_rd/utilities.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 
+struct RenderingMethodInfo;
+
 class RendererCompositorRD : public RendererCompositor {
 protected:
 	UniformSetCacheRD *uniform_set_cache = nullptr;
@@ -119,7 +121,8 @@ protected:
 
 public:
 	using SceneFactory = RendererSceneRenderRD *(*)();
-	static void register_scene_renderer(const String &p_method, SceneFactory p_factory);
+	// Register at MODULE_INITIALIZATION_LEVEL_CORE. Only the factory runs on the render thread.
+	static void register_scene_renderer(const RenderingMethodInfo &p_info, SceneFactory p_factory);
 	static void unregister_scene_renderer(const String &p_method);
 
 	virtual RendererUtilities *get_utilities() override { return utilities; }

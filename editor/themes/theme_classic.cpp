@@ -30,6 +30,7 @@
 
 #include "theme_classic.h"
 
+#include "core/config/rendering_method_info.h"
 #include "editor/editor_string_names.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_scale.h"
@@ -213,7 +214,9 @@ void ThemeClassic::populate_shared_styles(const Ref<EditorTheme> &p_theme, Edito
 		// Special colors for rendering methods.
 
 		p_theme->set_color("forward_plus_color", EditorStringName(Editor), Color::hex(0x5d8c3fff));
-		p_theme->set_color("phasor_color", EditorStringName(Editor), Color::hex(0x258eacff));
+		for (const KeyValue<String, RenderingMethodInfo> &method : RenderingMethodInfo::get_custom_methods()) {
+			p_theme->set_color(method.key + "_color", EditorStringName(Editor), Color::hex(method.value.color));
+		}
 		p_theme->set_color("mobile_color", EditorStringName(Editor), Color::hex(0xa5557dff));
 		p_theme->set_color("gl_compatibility_color", EditorStringName(Editor), Color::hex(0x5586a4ff));
 	}
